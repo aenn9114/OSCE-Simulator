@@ -8,6 +8,7 @@ from google import genai
 from google.genai import types
 import requests
 import streamlit as st
+import streamlit.components.v1 as components
 
 from audio_ambience import render_lofi_and_keyboard_audio
 
@@ -24,6 +25,48 @@ def _get_secret(key: str, default: str = "") -> str:
         return str(st.secrets.get(key, default) or "").strip()
     except Exception:
         return default
+
+
+def render_tts_button(text: str, label: str = "🔊 Bacakan", key_suffix: str = "0", lang: str = "id-ID") -> None:
+    bersih = (text or "").strip()
+    if not bersih:
+        return
+    payload = json.dumps(bersih)
+    html = f"""
+    <div style="display:flex;gap:6px;align-items:center;margin:2px 0 4px;">
+      <button id="tts_play_{key_suffix}" type="button"
+        style="padding:5px 10px;border-radius:8px;border:1px solid rgba(128,128,128,.35);background:transparent;color:inherit;cursor:pointer;font-size:12px;">
+        {label}
+      </button>
+      <button id="tts_stop_{key_suffix}" type="button"
+        style="padding:5px 8px;border-radius:8px;border:1px solid rgba(128,128,128,.35);background:transparent;color:inherit;cursor:pointer;font-size:12px;">
+        ⏹
+      </button>
+    </div>
+    <script>
+      (() => {{
+        const text = {payload};
+        const playBtn = document.getElementById("tts_play_{key_suffix}");
+        const stopBtn = document.getElementById("tts_stop_{key_suffix}");
+        if (!("speechSynthesis" in window)) {{
+          if (playBtn) playBtn.disabled = true;
+          return;
+        }}
+        playBtn.onclick = () => {{
+          window.speechSynthesis.cancel();
+          const utter = new SpeechSynthesisUtterance(text);
+          utter.lang = "{lang}";
+          utter.rate = 1.0;
+          const voices = window.speechSynthesis.getVoices();
+          const idVoice = voices.find(v => (v.lang || "").toLowerCase().startsWith("id"));
+          if (idVoice) utter.voice = idVoice;
+          window.speechSynthesis.speak(utter);
+        }};
+        stopBtn.onclick = () => window.speechSynthesis.cancel();
+      }})();
+    </script>
+    """
+    components.html(html, height=40)
 
 
 API_KEY = _get_secret("GEMINI_API_KEY")
@@ -1246,10 +1289,12 @@ elif menu == "Simulasi Ujian (AI)":
         st.caption("Ajukan pertanyaan seperti saat bertemu pasien. AI hanya akan menjawab berdasarkan informasi dalam skenario.")
         if not st.session_state.chat_history:
             st.info("Mulai anamnesis dengan salam, perkenalan, dan pertanyaan terbuka mengenai keluhan utama.")
-        for msg in st.session_state.chat_history:
+        for idx, msg in enumerate(st.session_state.chat_history):
             with st.chat_message(msg["role"]):
                 st.caption("Dokter (Anda)" if msg["role"] == "user" else "Pasien (AI)")
                 st.markdown(msg["content"])
+                if msg["role"] == "assistant":
+                    render_tts_button(msg["content"], label="🔊 Suara Pasien", key_suffix=f"msg_{idx}")
         if prompt := st.chat_input("Ketik pertanyaan anamnesis sebagai dokter..."):
             st.session_state.chat_history.append({"role": "user", "content": prompt})
             try:
@@ -1325,5 +1370,6 @@ Berikan evaluasi terstruktur dan jangan mengarang temuan yang tidak ditulis maha
 
         if st.session_state.evaluasi_terakhir:
             st.markdown('<div class="osce-panel"><div class="osce-kicker">Hasil evaluasi penguji</div>', unsafe_allow_html=True)
+            render_tts_button(st.session_state.evaluasi_terakhir, label="🔊 Bacakan Evaluasi", key_suffix="eval")
             st.markdown(st.session_state.evaluasi_terakhir)
             st.markdown("</div>", unsafe_allow_html=True)
