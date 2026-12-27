@@ -3,7 +3,6 @@ import os
 import random
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import quote
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
@@ -68,107 +67,6 @@ def render_tts_button(text: str, label: str = "🔊 Bacakan", key_suffix: str = 
     </script>
     """
     components.html(html, height=40)
-
-
-def render_voice_recorder(lang: str = "id-ID", key_suffix: str = "anamnesis") -> None:
-    """Rekam suara dokter via Web Speech API lalu kirim transkrip ke query param `voice_q`."""
-    html = f"""
-    <div style="display:flex;flex-direction:column;gap:8px;padding:10px 12px;border:1px solid rgba(128,128,128,.35);border-radius:12px;">
-      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-        <button id="mic_start_{key_suffix}" type="button"
-          style="padding:8px 14px;border-radius:10px;border:none;background:#159A98;color:#fff;font-weight:600;cursor:pointer;font-size:13px;">
-          🎙️ Mulai Bicara
-        </button>
-        <button id="mic_stop_{key_suffix}" type="button" disabled
-          style="padding:8px 12px;border-radius:10px;border:1px solid rgba(128,128,128,.4);background:transparent;color:inherit;cursor:pointer;font-size:13px;">
-          ⏹ Stop
-        </button>
-        <span id="mic_status_{key_suffix}" style="font-size:12px;opacity:.85;">Siap merekam ({lang})</span>
-      </div>
-      <textarea id="mic_text_{key_suffix}" rows="2" placeholder="Hasil suara akan muncul di sini, lalu otomatis dikirim..."
-        style="width:100%;padding:8px 10px;border-radius:8px;border:1px solid rgba(128,128,128,.35);background:transparent;color:inherit;font-size:13.5px;"></textarea>
-      <div style="display:flex;gap:8px;justify-content:flex-end;">
-        <button id="mic_send_{key_suffix}" type="button"
-          style="padding:6px 12px;border-radius:8px;border:1px solid rgba(128,128,128,.4);background:transparent;color:inherit;cursor:pointer;font-size:12.5px;">
-          ➤ Kirim Transkrip
-        </button>
-      </div>
-    </div>
-    <script>
-      (() => {{
-        const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-        const startBtn = document.getElementById("mic_start_{key_suffix}");
-        const stopBtn = document.getElementById("mic_stop_{key_suffix}");
-        const sendBtn = document.getElementById("mic_send_{key_suffix}");
-        const statusEl = document.getElementById("mic_status_{key_suffix}");
-        const textEl = document.getElementById("mic_text_{key_suffix}");
-
-        function sendToStreamlit(val) {{
-          const clean = (val || "").trim();
-          if (!clean) return;
-          const parentUrl = new URL(window.parent.location.href);
-          parentUrl.searchParams.set("voice_q", clean);
-          parentUrl.searchParams.set("voice_ts", String(Date.now()));
-          window.parent.history.replaceState({{}}, "", parentUrl.toString());
-          window.parent.location.assign(parentUrl.toString());
-        }}
-
-        if (!SR) {{
-          startBtn.disabled = true;
-          statusEl.textContent = "Browser tidak mendukung SpeechRecognition; gunakan mode Mengetik.";
-          return;
-        }}
-
-        let rec = null;
-        let finalTranscript = "";
-
-        startBtn.onclick = () => {{
-          finalTranscript = "";
-          rec = new SR();
-          rec.lang = "{lang}";
-          rec.interimResults = true;
-          rec.continuous = false;
-          rec.onstart = () => {{
-            startBtn.disabled = true;
-            stopBtn.disabled = false;
-            statusEl.textContent = "Mendengarkan... silakan bicara.";
-          }};
-          rec.onresult = (event) => {{
-            let interim = "";
-            for (let i = event.resultIndex; i < event.results.length; i++) {{
-              const chunk = event.results[i][0].transcript;
-              if (event.results[i].isFinal) finalTranscript += chunk + " ";
-              else interim += chunk;
-            }}
-            textEl.value = (finalTranscript + interim).trim();
-          }};
-          rec.onerror = (e) => {{
-            statusEl.textContent = "Error mic: " + (e.error || "gagal");
-            startBtn.disabled = false;
-            stopBtn.disabled = true;
-          }};
-          rec.onend = () => {{
-            startBtn.disabled = false;
-            stopBtn.disabled = true;
-            const done = (textEl.value || finalTranscript).trim();
-            if (done) {{
-              statusEl.textContent = "Transkrip siap, mengirim...";
-              sendToStreamlit(done);
-            }} else {{
-              statusEl.textContent = "Selesai. Tidak ada suara terdeteksi.";
-            }}
-          }};
-          rec.start();
-        }};
-
-        stopBtn.onclick = () => {{
-          if (rec) rec.stop();
-        }};
-        sendBtn.onclick = () => sendToStreamlit(textEl.value);
-      }})();
-    </script>
-    """
-    components.html(html, height=156)
 
 
 API_KEY = _get_secret("GEMINI_API_KEY")
@@ -397,8 +295,6 @@ for key, val in [
     ("last_reminder", None),
     ("fallback_aktif", False),
     ("evaluasi_terakhir", ""),
-    ("input_mode_anamnesis", "Mengetik"),
-    ("last_voice_ts", ""),
 ]:
     if key not in st.session_state:
         st.session_state[key] = val
@@ -1060,28 +956,6 @@ Keluarkan HANYA JSON valid:
     return _parse_json_aman(raw, fallback)
 
 
-def _proses_pertanyaan_anamnesis(skenario: dict, prompt: str) -> None:
-    bersih = (prompt or "").strip()
-    if not bersih:
-        return
-    st.session_state.chat_history.append({"role": "user", "content": bersih})
-    try:
-        with st.spinner("Pasien sedang merespons..."):
-            hasil = respon_pasien_dan_cek_alur(skenario, st.session_state.chat_history)
-    except Exception as exc:
-        st.error(f"Gagal memanggil model: {exc}")
-        st.stop()
-    dialog = hasil.get("dialog_pasien", "")
-    menyimpang = bool(hasil.get("menyimpang_jauh", False))
-    reminder = (hasil.get("reminder_notif") or "").strip()
-    st.session_state.chat_history.append({"role": "assistant", "content": dialog})
-    if menyimpang and reminder:
-        st.session_state.last_reminder = reminder
-        st.session_state.reminder_logs.append({"pertanyaan": bersih, "notif": reminder})
-        st.toast(f"Reminder OSCE: {reminder}", icon="🔔")
-    st.rerun()
-
-
 def _on_nav_change() -> None:
     st.session_state.menu_aktif = st.session_state.nav_radio
 
@@ -1421,27 +1295,23 @@ elif menu == "Simulasi Ujian (AI)":
                 st.markdown(msg["content"])
                 if msg["role"] == "assistant":
                     render_tts_button(msg["content"], label="🔊 Suara Pasien", key_suffix=f"msg_{idx}")
-
-        # Tangkap input suara dari query params (sekali pakai)
-        voice_q = (st.query_params.get("voice_q") or "").strip()
-        voice_ts = (st.query_params.get("voice_ts") or "").strip()
-        if voice_q and voice_ts and voice_ts != st.session_state.last_voice_ts:
-            st.session_state.last_voice_ts = voice_ts
-            st.query_params.clear()
-            _proses_pertanyaan_anamnesis(skenario, voice_q)
-
-        mode_input = st.radio(
-            "Opsi input anamnesis",
-            ["Mengetik", "Berbicara (Voice)"],
-            horizontal=True,
-            key="input_mode_anamnesis",
-        )
-        if mode_input == "Berbicara (Voice)":
-            render_voice_recorder(lang="id-ID", key_suffix="anamnesis")
-        else:
-            if prompt := st.chat_input("Ketik pertanyaan anamnesis sebagai dokter..."):
-                _proses_pertanyaan_anamnesis(skenario, prompt)
-
+        if prompt := st.chat_input("Ketik pertanyaan anamnesis sebagai dokter..."):
+            st.session_state.chat_history.append({"role": "user", "content": prompt})
+            try:
+                with st.spinner("Pasien sedang merespons..."):
+                    hasil = respon_pasien_dan_cek_alur(skenario, st.session_state.chat_history)
+            except Exception as exc:
+                st.error(f"Gagal memanggil model: {exc}")
+                st.stop()
+            dialog = hasil.get("dialog_pasien", "")
+            menyimpang = bool(hasil.get("menyimpang_jauh", False))
+            reminder = (hasil.get("reminder_notif") or "").strip()
+            st.session_state.chat_history.append({"role": "assistant", "content": dialog})
+            if menyimpang and reminder:
+                st.session_state.last_reminder = reminder
+                st.session_state.reminder_logs.append({"pertanyaan": prompt, "notif": reminder})
+                st.toast(f"Reminder OSCE: {reminder}", icon="🔔")
+            st.rerun()
         if st.session_state.reminder_logs:
             with st.expander(f"Riwayat pengingat ({len(st.session_state.reminder_logs)})"):
                 for idx, item in enumerate(st.session_state.reminder_logs, 1):
