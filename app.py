@@ -714,6 +714,28 @@ h1 { font-size:1.85rem !important; font-weight:780; } h2 { font-size:1.32rem !im
 [data-testid="stSidebar"] [data-testid="stExpander"] summary,[data-testid="stSidebar"] [data-testid="stExpander"] summary * { color:var(--sb-text) !important; }
 [data-testid="stSidebar"] input,[data-testid="stSidebar"] [data-baseweb="select"] > div { background:var(--input-bg) !important; color:var(--sb-text) !important; border-color:var(--sb-border) !important; border-radius:9px !important; }
 [data-testid="stSidebar"] [data-testid="stAlert"] * { color:var(--alert-text) !important; }
+/* Workspace navigation uses compact buttons instead of Streamlit radio dots. */
+[data-testid="stSidebar"] .stButton > button {
+  width:100%; justify-content:flex-start !important; text-align:left !important;
+  padding:9px 12px !important; min-height:40px; border-radius:9px !important;
+  background:transparent !important; color:var(--sb-text) !important;
+  border:1px solid transparent !important; box-shadow:none !important;
+  font-size:13px; font-weight:600;
+  transition:background .18s ease,border-color .18s ease,transform .18s ease;
+}
+[data-testid="stSidebar"] .stButton > button:hover {
+  background:var(--sb-active) !important; border-color:var(--sb-border) !important;
+  transform:translateX(2px);
+}
+[data-testid="stSidebar"] .stButton > button[kind="primary"] {
+  background:var(--sb-active) !important; color:var(--sb-text) !important;
+  border-color:var(--sb-border) !important;
+  box-shadow:inset 3px 0 var(--accent) !important; font-weight:750;
+}
+[data-testid="stSidebar"] .stButton > button[kind="primary"] p {
+  color:var(--sb-text) !important;
+}
+
 /* Hero retains its own image, while every page gets the active topic atmosphere behind it. */
 .osce-hero { position:relative; isolation:isolate; min-height:210px; display:flex; align-items:flex-end; background:transparent !important; border:1px solid var(--line) !important; border-radius:17px !important; box-shadow:var(--shadow) !important; padding:27px 30px !important; margin:0 0 23px !important; overflow:hidden !important; animation:hero-enter .65s cubic-bezier(.2,.7,.2,1) both; }
 .osce-hero:after { content:"" !important; display:block !important; position:absolute; z-index:-1; inset:0; background:linear-gradient(90deg,rgba(9,8,22,.80),rgba(12,10,27,.50) 58%,rgba(12,10,27,.18)); pointer-events:none; }
@@ -1172,9 +1194,6 @@ Keluarkan HANYA JSON valid:
     }
     return _parse_json_aman(raw, fallback)
 
-def _on_nav_change() -> None:
-    st.session_state.menu_aktif = st.session_state.nav_radio
-
 def _render_notif_non_medis() -> None:
     info = st.session_state.non_medis_info
     if not info:
@@ -1214,15 +1233,26 @@ TOPIC_SCENE_RULES = [
 ]
 
 
-def _background_for_topic(topic: str) -> tuple[str, str]:
-    """Return a deterministic scene for the current topic so every topic change updates all pages."""
-    normalized = " ".join((topic or "").casefold().split()) or "__dashboard__"
-    digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
-    scene_index = int(digest[:8], 16) % len(TOPIC_BACKGROUNDS)
+PRESET_SCENE_INDEX = {
+    "Soft Academic": 0, "Medical Teal": 1, "Clinical Blue": 6,
+    "Emerald Care": 3, "Indigo Pulse": 0, "Slate Minimal": 4,
+    "Coral Ward": 7, "Sakura Pink": 3, "Rose Blush": 7,
+    "Amber Clinic": 5, "Nordic Frost": 2, "Violet Calm": 0,
+    "Olive Clinic": 3, "Crimson Pulse": 5, "Cyan Horizon": 1,
+}
+
+
+def _background_for_topic(topic: str, preset_name: str = "Soft Academic") -> tuple[str, str]:
+    """Choose by learning topic first; when empty, choose by visual preset."""
+    normalized = " ".join((topic or "").casefold().split())
     for keywords, preferred_index in TOPIC_SCENE_RULES:
-        if any(keyword in normalized for keyword in keywords):
-            scene_index = preferred_index
-            break
+        if normalized and any(keyword in normalized for keyword in keywords):
+            return TOPIC_BACKGROUNDS[preferred_index]
+    if normalized:
+        digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+        scene_index = int(digest[:8], 16) % len(TOPIC_BACKGROUNDS)
+    else:
+        scene_index = PRESET_SCENE_INDEX.get(preset_name, 0)
     return TOPIC_BACKGROUNDS[scene_index]
 
 preset_aktif = st.session_state.color_preset if st.session_state.color_preset in COLOR_PRESETS else "Medical Teal"
@@ -1262,29 +1292,29 @@ if "pending_menu" in st.session_state:
     target_menu = st.session_state.pop("pending_menu")
     if target_menu in daftar_menu:
         st.session_state.menu_aktif = target_menu
-        st.session_state.nav_radio = target_menu
 
 if st.session_state.menu_aktif not in daftar_menu:
     st.session_state.menu_aktif = "Dashboard"
 
-if "nav_radio" not in st.session_state or st.session_state.nav_radio not in daftar_menu:
-    st.session_state.nav_radio = st.session_state.menu_aktif
+NAV_ITEMS = {
+    "Dashboard": ("⌂", "Dashboard"),
+    "Medical Library": ("▤", "Medical Library"),
+    "Daftar Kompetensi & Materi": ("▦", "Kompetensi & Materi"),
+    "Tips & Trik OSCE": ("✦", "Tips & Trik"),
+    "Simulasi Ujian (AI)": ("◉", "Simulasi Ujian"),
+}
+for nav_key, (nav_icon, nav_label) in NAV_ITEMS.items():
+    active = st.session_state.menu_aktif == nav_key
+    if st.sidebar.button(
+        f"{nav_icon}    {nav_label}",
+        key=f"workspace_nav_{nav_key}",
+        type="primary" if active else "secondary",
+        use_container_width=True,
+    ):
+        st.session_state.menu_aktif = nav_key
+        st.rerun()
 
-menu = st.sidebar.radio(
-    "NAVIGASI",
-    daftar_menu,
-    key="nav_radio",
-    label_visibility="collapsed",
-    on_change=_on_nav_change,
-    format_func=lambda x: {
-        "Dashboard": "🏠  Dashboard",
-        "Medical Library": "🗂️  Medical Library",
-        "Daftar Kompetensi & Materi": "📚  Kompetensi & Materi",
-        "Tips & Trik OSCE": "💡  Tips & Trik",
-        "Simulasi Ujian (AI)": "🩺  Simulasi Ujian",
-    }[x],
-)
-st.session_state.menu_aktif = menu
+menu = st.session_state.menu_aktif
 
 st.sidebar.divider()
 st.sidebar.markdown('<div class="sb-section-label">Topik pembelajaran</div>', unsafe_allow_html=True)
@@ -1395,8 +1425,9 @@ header_titles = {
     "Simulasi Ujian (AI)": ("Simulasi Ujian OSCE", "Berlatih sebagai dokter, berinteraksi dengan pasien AI, lalu evaluasi performa klinismu."),
 }
 page_title, page_subtitle = header_titles[menu]
-scene_name, scene_url = _background_for_topic(blok_dipilih)
+scene_name, scene_url = _background_for_topic(blok_dipilih, preset_aktif)
 scene_url_html = scene_url.replace("&", "&amp;")
+scene_url_css = scene_url.replace('"', '').replace("\\", "")
 hero_html = (
     f'<div class="osce-hero" style="--topic-bg:url({scene_url_html})">'
     '<div class="osce-hero-content">'
@@ -1425,7 +1456,7 @@ st.markdown(f"""
 .osce-hero:after {{
   content:""; position:absolute; z-index:-1; pointer-events:none;
   width:48%; height:100%; right:-8%; bottom:-38%;
-  background:radial-gradient(ellipse, rgba(113,48,221,.40), transparent 68%);
+  background:radial-gradient(ellipse, var(--accent-soft), transparent 68%);
   filter:blur(16px);
 }}
 .osce-hero-content {{ position:relative; z-index:2; max-width:760px; }}
@@ -1444,12 +1475,13 @@ st.markdown(f"""
 page_overlay = (
     "linear-gradient(135deg, rgba(8,7,18,.80), rgba(12,11,25,.66)), "
     if is_dark_aktif else
-    "linear-gradient(135deg, rgba(248,249,253,.72), rgba(239,242,250,.62)), "
+    "linear-gradient(135deg, rgba(246,247,251,.66), rgba(239,242,250,.54)), "
 )
 page_bg_css = f"""
 <style>
 .stApp [data-testid=\"stAppViewContainer\"] {{
-  background-image:{page_overlay}url(\"{scene_url_html}\") !important;
+  background-color:var(--page) !important;
+  background-image:radial-gradient(ellipse at 12% 10%, var(--accent-soft), transparent 43%), {page_overlay}url(\"{scene_url_css}\") !important;
   background-position:50% 50% !important;
   background-size:cover !important;
   background-repeat:no-repeat !important;
