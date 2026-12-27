@@ -13,14 +13,8 @@ import streamlit as st
 
 from audio_ambience import render_lofi_and_keyboard_audio
 from google_drive_service import DriveMappingEntry, DriveStateStore, GoogleDriveService
-from medical_library import render_medical_library_page
 from rag_pipeline import MATERI_17_BAGIAN, RagOscePipeline
 from token_monitor import TokenMonitor
-
-try:
-    from ragflow_service import RagflowService  # type: ignore
-except Exception:
-    RagflowService = None  # type: ignore
 
 # Load .env dari folder proyek
 BASE_DIR = Path(__file__).resolve().parent
@@ -51,10 +45,6 @@ GROQ_API_KEY = _get_secret("GROQ_API_KEY")
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 GROQ_MODEL = _get_secret("GROQ_MODEL", "llama-3.3-70b-versatile")
 
-RAGFLOW_BASE_URL = _get_secret("RAGFLOW_BASE_URL")
-RAGFLOW_API_KEY = _get_secret("RAGFLOW_API_KEY")
-RAGFLOW_DATASET_ID = _get_secret("RAGFLOW_DATASET_ID")
-
 GOOGLE_OAUTH_CLIENT_ID = _get_secret("GOOGLE_OAUTH_CLIENT_ID")
 GOOGLE_OAUTH_CLIENT_SECRET = _get_secret("GOOGLE_OAUTH_CLIENT_SECRET")
 GOOGLE_OAUTH_REDIRECT_URI = _get_secret("GOOGLE_OAUTH_REDIRECT_URI")
@@ -72,15 +62,8 @@ drive_service = GoogleDriveService(
     client_secret=GOOGLE_OAUTH_CLIENT_SECRET,
     redirect_uri=GOOGLE_OAUTH_REDIRECT_URI,
     default_folder_name="OSCE Medical Library",
-    store=DriveStateStore(fallback_path=BASE_DIR / ".state" / "drive_ragflow_map.json"),
+    store=DriveStateStore(fallback_path=BASE_DIR / ".state" / "drive_library_map.json"),
 )
-
-ragflow_service = None
-if RagflowService is not None and RAGFLOW_BASE_URL and RAGFLOW_API_KEY:
-    try:
-        ragflow_service = RagflowService(base_url=RAGFLOW_BASE_URL, api_key=RAGFLOW_API_KEY)
-    except Exception:
-        ragflow_service = None
 
 COLOR_PRESETS = {
     "Medical Teal": {
@@ -720,8 +703,8 @@ def panggil_llm(
 
 rag_pipeline = RagOscePipeline(
     llm_caller=panggil_llm,
-    retriever=ragflow_service,
-    dataset_id=RAGFLOW_DATASET_ID,
+    retriever=None,
+    dataset_id="",
     top_k=4,
     similarity_threshold=0.2,
 )
@@ -1242,8 +1225,8 @@ data_blok = st.session_state.brief_data
 # --- HEADER HALAMAN ---
 header_titles = {
     "Dashboard": ("Dashboard OSCE", "Pilih atau ketik tema latihan terlebih dahulu sebelum masuk ke materi, tips, atau simulasi."),
-    "Medical Library": ("Medical Library", "Sinkronisasi Google Drive (OSCE Medical Library) ke RAGFlow dengan pemetaan incremental."),
-    "Daftar Kompetensi & Materi": ("Kompetensi & Materi OSCE", "Kompetensi wajib, Materi 17 Bagian berbasis RAGFlow, dan Diskusi AI."),
+    "Medical Library": ("Medical Library", "Penyimpanan referensi medis melalui Google Drive."),
+    "Daftar Kompetensi & Materi": ("Kompetensi & Materi OSCE", "Kompetensi wajib, Materi 17 Bagian, dan Diskusi AI."),
     "Tips & Trik OSCE": ("Tips & Strategi OSCE", "Highlight poin krusial, strategi manajemen waktu, dan checklist station."),
     "Simulasi Ujian (AI)": ("Simulasi Ujian OSCE", "Berlatih sebagai dokter, berinteraksi dengan pasien AI, lalu evaluasi performa klinismu."),
 }
@@ -1325,36 +1308,18 @@ if menu == "Dashboard":
 
 elif menu == "Medical Library":
     _render_notif_non_medis()
-    rf_ok = bool(ragflow_service is not None)
-    if rf_ok:
-        rf_ok, rf_status = ragflow_service.check_connection()
-    else:
-        rf_status = "Terkonfigurasi (menunggu ragflow_service.py)" if (RAGFLOW_BASE_URL and RAGFLOW_API_KEY) else "Belum diatur"
-
-    def _run_sync(folder_id: str, folder_name: str) -> tuple[dict[str, DriveMappingEntry], dict[str, Any]]:
-        if ragflow_service is None or not RAGFLOW_DATASET_ID:
-            raise RuntimeError("RAGFLOW_DATASET_ID atau modul ragflow_service.py belum siap untuk sinkronisasi.")
-        mappings_out, report_obj = drive_service.sync_to_ragflow(
-            access_token=st.session_state.get("gdrive_access_token", ""),
-            folder_id=folder_id,
-            folder_name=folder_name,
-            dataset_id=RAGFLOW_DATASET_ID,
-            ragflow_adapter=ragflow_service,
-        )
-        return mappings_out, {
-            "uploaded": report_obj.uploaded,
-            "updated": report_obj.updated,
-            "skipped": report_obj.skipped,
-            "deleted_or_disabled": report_obj.deleted_or_disabled,
-            "errors": report_obj.errors,
-        }
-
-    render_medical_library_page(
-        drive_service=drive_service,
-        ragflow_connected=rf_ok,
-        ragflow_status_text=rf_status,
-        dataset_id=RAGFLOW_DATASET_ID,
-        on_sync_now=_run_sync,
+    st.markdown("### Google Drive Medical Library")
+    st.info(
+        "Folder Google Drive tetap menjadi tempat penyimpanan dokumen. "
+        "Pemrosesan dokumen dan pencarian referensi akan dihubungkan melalui backend Medical Library yang baru."
+    )
+    st.markdown(
+        """
+        **Status komponen**
+        - Google Drive OAuth: konfigurasi tetap dipertahankan.
+        - Gemini dan Groq: tetap aktif sebagai model AI.
+        - Retrieval referensi medis: menunggu integrasi Custom RAG / RAG-Anything.
+        """
     )
 
 elif menu == "Daftar Kompetensi & Materi":
@@ -1366,7 +1331,7 @@ elif menu == "Daftar Kompetensi & Materi":
         level_badge = komp.get("level_skdi", "Kompetensi Dokter Umum") if isinstance(komp, dict) else "Kompetensi Dokter Umum"
         st.markdown(f"### {blok_dipilih}")
         st.markdown(
-            f'<span class="osce-chip">{level_badge}</span><span class="osce-chip">17 Bagian RAGFlow</span>',
+            f'<span class="osce-chip">{level_badge}</span><span class="osce-chip">17 Bagian Materi OSCE</span>',
             unsafe_allow_html=True,
         )
 
@@ -1390,7 +1355,7 @@ elif menu == "Daftar Kompetensi & Materi":
         with tab_17:
             c_ref1, c_ref2 = st.columns([3, 1])
             with c_ref1:
-                st.caption("Disusun otomatis dari cache topik dan maksimal 3-5 chunk RAGFlow (tanpa mengarang nomor halaman).")
+                st.caption("Disusun otomatis dari cache topik dan pengetahuan klinis yang disusun AI; referensi dokumen akan ditambahkan melalui Custom RAG.")
             with c_ref2:
                 force_17 = st.button("↻ Muat ulang 17 bagian", use_container_width=True)
 
@@ -1407,8 +1372,7 @@ elif menu == "Daftar Kompetensi & Materi":
 
             if res_17 is not None:
                 st.caption(
-                    f"Status: {'Cache' if res_17.from_cache else 'Baru'} · "
-                    f"Retrieval RAGFlow: {'Aktif' if res_17.used_retrieval else 'Fallback umum'}"
+                    f"Status: {'Cache' if res_17.from_cache else 'Baru'} · Mode: AI tanpa retrieval dokumen"
                 )
                 for key, label in MATERI_17_BAGIAN:
                     isi = res_17.sections_17.get(key, "")
@@ -1418,10 +1382,10 @@ elif menu == "Daftar Kompetensi & Materi":
                     ref_txt = ", ".join(s.format_label() for s in res_17.sources)
                     st.info(f"**Source Reference:** {ref_txt}")
                 else:
-                    st.caption("**Source Reference:** Pengetahuan umum klinis (tidak ada chunk RAGFlow yang cocok/tersedia).")
+                    st.caption("**Source Reference:** Pengetahuan umum klinis (referensi Medical Library belum terhubung).")
 
         with tab_diskusi:
-            st.caption("Intent gate aktif: sapaan atau pertanyaan umum tidak memicu retrieval; pertanyaan klinis mengambil 3-5 chunk RAGFlow.")
+            st.caption("Diskusi AI menggunakan Gemini dengan fallback Groq. Referensi dokumen akan ditambahkan setelah Custom RAG aktif.")
             for msg in st.session_state.diskusi_history:
                 with st.chat_message(msg["role"]):
                     st.markdown(msg["content"])
