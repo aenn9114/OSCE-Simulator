@@ -1051,6 +1051,41 @@ def _render_notif_non_medis() -> None:
     )
 
 
+def _render_station_diagram_svg(accent: str) -> None:
+    svg_html = f"""
+    <div class="osce-panel" style="padding:14px 18px;">
+      <div class="osce-kicker">Alur visual station OSCE (tanpa beban token)</div>
+      <svg viewBox="0 0 760 92" width="100%" style="display:block;max-height:96px;" role="img" aria-label="Alur OSCE">
+        <defs>
+          <linearGradient id="osceGrad" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0%" stop-color="{accent}" stop-opacity="0.18"/>
+            <stop offset="100%" stop-color="{accent}" stop-opacity="0.45"/>
+          </linearGradient>
+        </defs>
+        <rect x="4" y="14" width="136" height="64" rx="12" fill="url(#osceGrad)" stroke="{accent}" stroke-width="1.5"/>
+        <text x="72" y="42" text-anchor="middle" fill="currentColor" font-size="13" font-weight="700">1. Anamnesis</text>
+        <text x="72" y="62" text-anchor="middle" fill="currentColor" font-size="11" opacity="0.8">RPS · RPD · Red Flags</text>
+
+        <line x1="144" y1="46" x2="174" y2="46" stroke="{accent}" stroke-width="2"/>
+        <rect x="178" y="14" width="136" height="64" rx="12" fill="url(#osceGrad)" stroke="{accent}" stroke-width="1.5"/>
+        <text x="246" y="42" text-anchor="middle" fill="currentColor" font-size="13" font-weight="700">2. Pemfis</text>
+        <text x="246" y="62" text-anchor="middle" fill="currentColor" font-size="11" opacity="0.8">Izin · TTV · Terarah</text>
+
+        <line x1="318" y1="46" x2="348" y2="46" stroke="{accent}" stroke-width="2"/>
+        <rect x="352" y="14" width="136" height="64" rx="12" fill="url(#osceGrad)" stroke="{accent}" stroke-width="1.5"/>
+        <text x="420" y="42" text-anchor="middle" fill="currentColor" font-size="13" font-weight="700">3. Diagnosis</text>
+        <text x="420" y="62" text-anchor="middle" fill="currentColor" font-size="11" opacity="0.8">Kerja · Banding · Lab</text>
+
+        <line x1="492" y1="46" x2="522" y2="46" stroke="{accent}" stroke-width="2"/>
+        <rect x="526" y="14" width="230" height="64" rx="12" fill="url(#osceGrad)" stroke="{accent}" stroke-width="1.5"/>
+        <text x="641" y="42" text-anchor="middle" fill="currentColor" font-size="13" font-weight="700">4. Terapi &amp; Pasca-Tindakan</text>
+        <text x="641" y="62" text-anchor="middle" fill="currentColor" font-size="11" opacity="0.8">Edukasi · Kontrol · Rujukan</text>
+      </svg>
+    </div>
+    """
+    st.markdown(svg_html, unsafe_allow_html=True)
+
+
 # --- NAVIGASI & SIDEBAR ---
 preset_aktif = st.session_state.color_preset if st.session_state.color_preset in COLOR_PRESETS else "Medical Teal"
 is_dark_aktif = st.session_state.ui_theme == "Dark"
@@ -1292,6 +1327,18 @@ elif menu == "Daftar Kompetensi & Materi":
             f'<span class="osce-chip">{level_badge}</span><span class="osce-chip">Definisi → Tatalaksana</span>',
             unsafe_allow_html=True,
         )
+        _render_station_diagram_svg(cfg_aktif["accent"])
+
+        if isinstance(mat, dict):
+            rows = [
+                ("Definisi", mat.get("definisi", "-")),
+                ("Etiologi & Risiko", mat.get("etiologi_faktor_risiko", "-")),
+                ("Diagnosis & Banding", mat.get("diagnosis_dan_banding", "-")),
+                ("Tatalaksana", mat.get("tatalaksana", "-")),
+                ("Red Flags", mat.get("red_flags", "-")),
+            ]
+            st.markdown("#### Ringkasan Cepat (Tabel)")
+            st.table({"Aspek": [r[0] for r in rows], "Inti Pembahasan": [r[1] for r in rows]})
 
         st.markdown('<div class="osce-panel"><div class="osce-kicker">Kompetensi & Tindakan Wajib Sampai Tuntas</div>', unsafe_allow_html=True)
         if isinstance(komp, dict):
@@ -1305,7 +1352,7 @@ elif menu == "Daftar Kompetensi & Materi":
             st.markdown(str(komp))
         st.markdown("</div>", unsafe_allow_html=True)
 
-        st.markdown('<div class="osce-panel"><div class="osce-kicker">Materi Klinis (Definisi sampai Tatalaksana)</div>', unsafe_allow_html=True)
+        st.markdown('<div class="osce-panel"><div class="osce-kicker">Detail Materi Klinis (Definisi sampai Tatalaksana)</div>', unsafe_allow_html=True)
         if isinstance(mat, dict):
             sections = [
                 ("Definisi", "definisi"),
@@ -1331,6 +1378,12 @@ elif menu == "Tips & Trik OSCE":
         st.info("Belum ada tema yang dipilih. Tips akan menyesuaikan tema yang Anda ketik di **Dashboard** atau sidebar.")
     else:
         st.markdown(f"**Mengikuti tema/materi:** {blok_dipilih}")
+        _render_station_diagram_svg(cfg_aktif["accent"])
+        st.table({
+            "Tahap Station": ["Anamnesis", "Pemfis Terarah", "Diagnosis & Terapi", "Edukasi & Red Flags"],
+            "Porsi Waktu": ["±40%", "±20%", "±20%", "±20%"],
+            "Fokus Nilai": ["Onset, pemicu, obat/alergi", "Izin, TTV, tanda khas", "SKDI & keamanan obat", "Bahasa awam & rujukan"],
+        })
         tips = data_blok.get("tips", [])
         if tips:
             for i, tip in enumerate(tips, 1):
