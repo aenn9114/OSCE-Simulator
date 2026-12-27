@@ -3,17 +3,28 @@ import os
 import random
 from datetime import datetime
 from pathlib import Path
+from typing import Any
+
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 import requests
 import streamlit as st
-import streamlit.components.v1 as components
 
 from audio_ambience import render_lofi_and_keyboard_audio
+from google_drive_service import DriveMappingEntry, DriveStateStore, GoogleDriveService
+from medical_library import render_medical_library_page
+from rag_pipeline import MATERI_17_BAGIAN, RagOscePipeline
+from token_monitor import TokenMonitor
 
-# Load .env dari D:\OSCE Simulator
-ENV_PATH = Path(__file__).resolve().parent / ".env"
+try:
+    from ragflow_service import RagflowService  # type: ignore
+except Exception:
+    RagflowService = None  # type: ignore
+
+# Load .env dari folder proyek
+BASE_DIR = Path(__file__).resolve().parent
+ENV_PATH = BASE_DIR / ".env"
 load_dotenv(dotenv_path=ENV_PATH, override=True)
 
 
@@ -25,48 +36,6 @@ def _get_secret(key: str, default: str = "") -> str:
         return str(st.secrets.get(key, default) or "").strip()
     except Exception:
         return default
-
-
-def render_tts_button(text: str, label: str = "🔊 Bacakan", key_suffix: str = "0", lang: str = "id-ID") -> None:
-    bersih = (text or "").strip()
-    if not bersih:
-        return
-    payload = json.dumps(bersih)
-    html = f"""
-    <div style="display:flex;gap:6px;align-items:center;margin:2px 0 4px;">
-      <button id="tts_play_{key_suffix}" type="button"
-        style="padding:5px 10px;border-radius:8px;border:1px solid rgba(128,128,128,.35);background:transparent;color:inherit;cursor:pointer;font-size:12px;">
-        {label}
-      </button>
-      <button id="tts_stop_{key_suffix}" type="button"
-        style="padding:5px 8px;border-radius:8px;border:1px solid rgba(128,128,128,.35);background:transparent;color:inherit;cursor:pointer;font-size:12px;">
-        ⏹
-      </button>
-    </div>
-    <script>
-      (() => {{
-        const text = {payload};
-        const playBtn = document.getElementById("tts_play_{key_suffix}");
-        const stopBtn = document.getElementById("tts_stop_{key_suffix}");
-        if (!("speechSynthesis" in window)) {{
-          if (playBtn) playBtn.disabled = true;
-          return;
-        }}
-        playBtn.onclick = () => {{
-          window.speechSynthesis.cancel();
-          const utter = new SpeechSynthesisUtterance(text);
-          utter.lang = "{lang}";
-          utter.rate = 1.0;
-          const voices = window.speechSynthesis.getVoices();
-          const idVoice = voices.find(v => (v.lang || "").toLowerCase().startsWith("id"));
-          if (idVoice) utter.voice = idVoice;
-          window.speechSynthesis.speak(utter);
-        }};
-        stopBtn.onclick = () => window.speechSynthesis.cancel();
-      }})();
-    </script>
-    """
-    components.html(html, height=40)
 
 
 API_KEY = _get_secret("GEMINI_API_KEY")
@@ -82,6 +51,14 @@ GROQ_API_KEY = _get_secret("GROQ_API_KEY")
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 GROQ_MODEL = _get_secret("GROQ_MODEL", "llama-3.3-70b-versatile")
 
+RAGFLOW_BASE_URL = _get_secret("RAGFLOW_BASE_URL")
+RAGFLOW_API_KEY = _get_secret("RAGFLOW_API_KEY")
+RAGFLOW_DATASET_ID = _get_secret("RAGFLOW_DATASET_ID")
+
+GOOGLE_OAUTH_CLIENT_ID = _get_secret("GOOGLE_OAUTH_CLIENT_ID")
+GOOGLE_OAUTH_CLIENT_SECRET = _get_secret("GOOGLE_OAUTH_CLIENT_SECRET")
+GOOGLE_OAUTH_REDIRECT_URI = _get_secret("GOOGLE_OAUTH_REDIRECT_URI")
+
 st.set_page_config(page_title="OSCE Simulator | Medical Learning", page_icon="🩺", layout="wide")
 
 if not API_KEY and not GROQ_API_KEY:
@@ -89,6 +66,21 @@ if not API_KEY and not GROQ_API_KEY:
     st.stop()
 
 client = genai.Client(api_key=API_KEY) if API_KEY else None
+
+drive_service = GoogleDriveService(
+    client_id=GOOGLE_OAUTH_CLIENT_ID,
+    client_secret=GOOGLE_OAUTH_CLIENT_SECRET,
+    redirect_uri=GOOGLE_OAUTH_REDIRECT_URI,
+    default_folder_name="OSCE Medical Library",
+    store=DriveStateStore(fallback_path=BASE_DIR / ".state" / "drive_ragflow_map.json"),
+)
+
+ragflow_service = None
+if RagflowService is not None and RAGFLOW_BASE_URL and RAGFLOW_API_KEY:
+    try:
+        ragflow_service = RagflowService(base_url=RAGFLOW_BASE_URL, api_key=RAGFLOW_API_KEY)
+    except Exception:
+        ragflow_service = None
 
 COLOR_PRESETS = {
     "Medical Teal": {
@@ -287,6 +279,8 @@ for key, val in [
     ("brief_tema", ""),
     ("brief_data", None),
     ("brief_cache", {}),
+    ("materi_17_cache", {}),
+    ("diskusi_history", []),
     ("non_medis_cache", {}),
     ("non_medis_info", None),
     ("skenario_aktif", None),
@@ -295,9 +289,18 @@ for key, val in [
     ("last_reminder", None),
     ("fallback_aktif", False),
     ("evaluasi_terakhir", ""),
+    ("gdrive_access_token", ""),
+    ("gdrive_refresh_token", ""),
+    ("gdrive_folder_id", ""),
+    ("gdrive_folder_name", ""),
 ]:
     if key not in st.session_state:
         st.session_state[key] = val
+
+if "token_monitor" not in st.session_state:
+    st.session_state["token_monitor"] = TokenMonitor()
+
+monitor: TokenMonitor = st.session_state["token_monitor"]
 
 for key, val in DEFAULT_UI.items():
     if key not in st.session_state:
@@ -377,7 +380,6 @@ def _build_theme_css() -> str:
 }}
 [data-testid="stHeader"] {{ background:{header_bg}; backdrop-filter:blur(8px); }}
 
-/* Sidebar Redesign */
 [data-testid="stSidebar"] {{
   background:linear-gradient(180deg, var(--sb-bg) 0%, var(--sb-bg) 78%, var(--accent-soft) 100%) !important;
   border-right:1px solid var(--sb-border) !important;
@@ -482,7 +484,6 @@ def _build_theme_css() -> str:
   font-size:11px; font-weight:600;
 }}
 
-/* Main Content & Cards */
 .block-container {{ max-width:1420px; padding-top:1.75rem; padding-bottom:3rem; }}
 h1,h2,h3,h4 {{ color:var(--heading) !important; letter-spacing:-.02em; font-family:var(--font-heading); font-weight:700; }}
 p,li,label,.stMarkdown {{ color:var(--text); font-weight:400; }}
@@ -655,8 +656,9 @@ def panggil_llm(
     messages: list[dict],
     temperature: float = 0.7,
     json_mode: bool = False,
+    purpose: str = "general",
 ) -> str:
-    """Gemini sebagai provider utama; otomatis fallback ke Groq jika limit/error."""
+    """Gemini sebagai provider utama (dengan TokenMonitor); otomatis fallback ke Groq jika limit/error."""
     gemini_error = None
     if client:
         try:
@@ -674,6 +676,11 @@ def panggil_llm(
                 model=MODEL_ACTIVE,
                 contents=contents,
                 config=types.GenerateContentConfig(**config),
+            )
+            monitor.record_gemini_response(
+                model=MODEL_ACTIVE,
+                purpose=purpose or ("json" if json_mode else "text"),
+                response=response,
             )
             st.session_state["fallback_aktif"] = False
             return response.text or ""
@@ -696,6 +703,11 @@ def panggil_llm(
                 timeout=45,
             )
             response.raise_for_status()
+            monitor.record_fallback_call(
+                provider="groq",
+                model=GROQ_MODEL,
+                purpose=purpose or ("json" if json_mode else "text"),
+            )
             st.session_state["fallback_aktif"] = True
             return response.json()["choices"][0]["message"]["content"]
         except Exception as exc:
@@ -704,6 +716,15 @@ def panggil_llm(
     if gemini_error:
         raise gemini_error
     raise RuntimeError("Tambahkan GEMINI_API_KEY atau GROQ_API_KEY pada file .env atau Streamlit Secrets.")
+
+
+rag_pipeline = RagOscePipeline(
+    llm_caller=panggil_llm,
+    retriever=ragflow_service,
+    dataset_id=RAGFLOW_DATASET_ID,
+    top_k=4,
+    similarity_threshold=0.2,
+)
 
 
 def _parse_json_aman(teks: str, fallback: dict) -> dict:
@@ -764,6 +785,7 @@ def cek_relevansi_medis(tema: str) -> dict:
             ],
             temperature=0.1,
             json_mode=True,
+            purpose="cek_relevansi",
         )
         data = _parse_json_aman(raw, fallback)
         hasil = {
@@ -881,6 +903,7 @@ Keluarkan HANYA JSON valid (tanpa markdown fence) dengan struktur persis berikut
             messages=[{"role": "user", "content": prompt}],
             temperature=0.35,
             json_mode=True,
+            purpose="brief_tema",
         )
         data = _parse_json_aman(raw, fallback)
         if not isinstance(data.get("kompetensi"), dict):
@@ -974,6 +997,7 @@ Keluarkan HANYA JSON valid (tanpa markdown fence) dengan struktur:
         messages=[{"role": "user", "content": prompt_gen}],
         temperature=0.85,
         json_mode=True,
+        purpose="generate_skenario",
     )
     fallback = {
         "judul_station": f"Station Umum - {fokus_blok}",
@@ -1025,6 +1049,7 @@ Keluarkan HANYA JSON valid:
         messages=_trim_riwayat(riwayat),
         temperature=0.75,
         json_mode=True,
+        purpose="respon_pasien",
     )
     fallback = {
         "dialog_pasien": (raw or "").strip() or "Maaf dok, bisa diulang pertanyaannya?",
@@ -1077,9 +1102,14 @@ brand_html = (
 st.sidebar.markdown(brand_html, unsafe_allow_html=True)
 
 st.sidebar.markdown('<div class="sb-section-label">Navigasi</div>', unsafe_allow_html=True)
-daftar_menu = ["Dashboard", "Daftar Kompetensi & Materi", "Tips & Trik OSCE", "Simulasi Ujian (AI)"]
+daftar_menu = [
+    "Dashboard",
+    "Medical Library",
+    "Daftar Kompetensi & Materi",
+    "Tips & Trik OSCE",
+    "Simulasi Ujian (AI)",
+]
 
-# Terapkan perpindahan menu pending SEBELUM widget nav_radio dibuat (fix StreamlitWidgetAlreadyInstantiatedError)
 if "pending_menu" in st.session_state:
     target_menu = st.session_state.pop("pending_menu")
     if target_menu in daftar_menu:
@@ -1100,6 +1130,7 @@ menu = st.sidebar.radio(
     on_change=_on_nav_change,
     format_func=lambda x: {
         "Dashboard": "🏠  Dashboard",
+        "Medical Library": "🗂️  Medical Library",
         "Daftar Kompetensi & Materi": "📚  Kompetensi & Materi",
         "Tips & Trik OSCE": "💡  Tips & Trik",
         "Simulasi Ujian (AI)": "🩺  Simulasi Ujian",
@@ -1135,11 +1166,24 @@ if blok_dipilih:
             st.session_state.brief_cache[blok_dipilih] = data_baru
             st.session_state.brief_data = data_baru
             st.session_state.brief_tema = blok_dipilih
+            res_17 = rag_pipeline.build_materi_17_bagian(blok_dipilih, force_refresh=True)
+            st.session_state.materi_17_cache[blok_dipilih.lower()] = res_17
         st.rerun()
 
 st.sidebar.divider()
 
-# --- PRESET WARNA & MODE DI SIDEBAR ---
+with st.sidebar.expander("📊 Monitor Token API", expanded=False):
+    tok_sum = monitor.summary()
+    st.caption(
+        f"Gemini calls: **{tok_sum['gemini_calls']}** · Fallback calls: **{tok_sum['fallback_calls']}**\n\n"
+        f"Total token aktual: **{tok_sum['total_tokens'] if tok_sum['total_tokens'] is not None else '-'}**\n\n"
+        f"Input: **{tok_sum['prompt_tokens'] if tok_sum['prompt_tokens'] is not None else '-'}** · "
+        f"Output: **{tok_sum['output_tokens'] if tok_sum['output_tokens'] is not None else '-'}**\n\n"
+        f"Estimasi biaya (USD): **${tok_sum['estimated_cost_usd']:.6f}**"
+        if tok_sum["estimated_cost_usd"] is not None
+        else f"Gemini calls: **{tok_sum['gemini_calls']}** · Fallback calls: **{tok_sum['fallback_calls']}**\n\nBelum ada metadata token/biaya aktual."
+    )
+
 with st.sidebar.expander("🎨 Tema & Preset", expanded=False):
     m_col1, m_col2 = st.columns(2)
     if m_col1.button("☀️ Light", use_container_width=True):
@@ -1180,7 +1224,6 @@ with st.sidebar.expander("🎨 Tema & Preset", expanded=False):
         _reset_ui()
         st.rerun()
 
-# --- SIDEBAR SOUND (SELARAS DENGAN SIDEBAR TAMPILAN) ---
 with st.sidebar.expander("🔊 Audio & Ambience", expanded=False):
     render_lofi_and_keyboard_audio(
         lofi_volume=0.70,
@@ -1199,7 +1242,8 @@ data_blok = st.session_state.brief_data
 # --- HEADER HALAMAN ---
 header_titles = {
     "Dashboard": ("Dashboard OSCE", "Pilih atau ketik tema latihan terlebih dahulu sebelum masuk ke materi, tips, atau simulasi."),
-    "Daftar Kompetensi & Materi": ("Kompetensi & Materi OSCE", "Tindakan wajib sampai tuntas serta materi klinis dari definisi hingga tatalaksana."),
+    "Medical Library": ("Medical Library", "Sinkronisasi Google Drive (OSCE Medical Library) ke RAGFlow dengan pemetaan incremental."),
+    "Daftar Kompetensi & Materi": ("Kompetensi & Materi OSCE", "Kompetensi wajib, Materi 17 Bagian berbasis RAGFlow, dan Diskusi AI."),
     "Tips & Trik OSCE": ("Tips & Strategi OSCE", "Highlight poin krusial, strategi manajemen waktu, dan checklist station."),
     "Simulasi Ujian (AI)": ("Simulasi Ujian OSCE", "Berlatih sebagai dokter, berinteraksi dengan pasien AI, lalu evaluasi performa klinismu."),
 }
@@ -1235,6 +1279,7 @@ if menu == "Dashboard":
         st.session_state.tema_osce = ""
         st.session_state.brief_tema = ""
         st.session_state.brief_data = None
+        st.session_state.materi_17_cache = {}
         st.session_state.non_medis_info = None
         st.session_state.skenario_aktif = None
         st.session_state.chat_history = []
@@ -1278,52 +1323,121 @@ if menu == "Dashboard":
             st.markdown(str(mat))
         st.markdown("</div>", unsafe_allow_html=True)
 
+elif menu == "Medical Library":
+    _render_notif_non_medis()
+    rf_ok = bool(ragflow_service is not None)
+    if rf_ok:
+        rf_ok, rf_status = ragflow_service.check_connection()
+    else:
+        rf_status = "Terkonfigurasi (menunggu ragflow_service.py)" if (RAGFLOW_BASE_URL and RAGFLOW_API_KEY) else "Belum diatur"
+
+    def _run_sync(folder_id: str, folder_name: str) -> tuple[dict[str, DriveMappingEntry], dict[str, Any]]:
+        if ragflow_service is None or not RAGFLOW_DATASET_ID:
+            raise RuntimeError("RAGFLOW_DATASET_ID atau modul ragflow_service.py belum siap untuk sinkronisasi.")
+        mappings_out, report_obj = drive_service.sync_to_ragflow(
+            access_token=st.session_state.get("gdrive_access_token", ""),
+            folder_id=folder_id,
+            folder_name=folder_name,
+            dataset_id=RAGFLOW_DATASET_ID,
+            ragflow_adapter=ragflow_service,
+        )
+        return mappings_out, {
+            "uploaded": report_obj.uploaded,
+            "updated": report_obj.updated,
+            "skipped": report_obj.skipped,
+            "deleted_or_disabled": report_obj.deleted_or_disabled,
+            "errors": report_obj.errors,
+        }
+
+    render_medical_library_page(
+        drive_service=drive_service,
+        ragflow_connected=rf_ok,
+        ragflow_status_text=rf_status,
+        dataset_id=RAGFLOW_DATASET_ID,
+        on_sync_now=_run_sync,
+    )
+
 elif menu == "Daftar Kompetensi & Materi":
     _render_notif_non_medis()
     if not blok_dipilih or not data_blok:
         st.info("Belum ada tema yang dipilih. Silakan ketik tema di **Dashboard** atau sidebar.")
     else:
         komp = data_blok.get("kompetensi", {})
-        mat = data_blok.get("materi", {})
-
-        st.markdown(f"### {blok_dipilih}")
         level_badge = komp.get("level_skdi", "Kompetensi Dokter Umum") if isinstance(komp, dict) else "Kompetensi Dokter Umum"
+        st.markdown(f"### {blok_dipilih}")
         st.markdown(
-            f'<span class="osce-chip">{level_badge}</span><span class="osce-chip">Definisi → Tatalaksana</span>',
+            f'<span class="osce-chip">{level_badge}</span><span class="osce-chip">17 Bagian RAGFlow</span>',
             unsafe_allow_html=True,
         )
 
-        st.markdown('<div class="osce-panel"><div class="osce-kicker">Kompetensi & Tindakan Wajib Sampai Tuntas</div>', unsafe_allow_html=True)
-        if isinstance(komp, dict):
-            st.markdown("**1. Tindakan Utama yang Harus Dilaksanakan**")
-            for idx, item in enumerate(komp.get("tindakan_wajib", []), 1):
-                st.markdown(f"- **{idx}.** {item}")
-            st.markdown("**2. Pasca Tindakan & Tindak Lanjut Sampai Tuntas**")
-            for item in komp.get("pasca_tindakan", []):
-                st.markdown(f"- ✅ {item}")
-        else:
-            st.markdown(str(komp))
-        st.markdown("</div>", unsafe_allow_html=True)
+        tab_komp, tab_17, tab_diskusi = st.tabs(
+            ["✅ Kompetensi Wajib", "📖 Materi 17 Bagian", "💬 Diskusi AI"]
+        )
 
-        st.markdown('<div class="osce-panel"><div class="osce-kicker">Materi Klinis (Definisi sampai Tatalaksana)</div>', unsafe_allow_html=True)
-        if isinstance(mat, dict):
-            sections = [
-                ("Definisi", "definisi"),
-                ("Etiologi & Faktor Risiko", "etiologi_faktor_risiko"),
-                ("Patofisiologi Singkat", "patofisiologi"),
-                ("Manifestasi Klinis", "manifestasi_klinis"),
-                ("Diagnosis & Diagnosis Banding", "diagnosis_dan_banding"),
-                ("Pemeriksaan Penunjang", "pemeriksaan_penunjang"),
-                ("Tatalaksana (Farmakologi & Non-Farmakologi)", "tatalaksana"),
-                ("Red Flags & Indikasi Rujukan", "red_flags"),
-            ]
-            for label, key in sections:
-                isi = mat.get(key, "")
-                if isi:
-                    st.markdown(f"**{label}**\n\n{isi}")
-        else:
-            st.markdown(str(mat) or "Belum ada materi untuk tema ini.")
-        st.markdown("</div>", unsafe_allow_html=True)
+        with tab_komp:
+            st.markdown('<div class="osce-panel"><div class="osce-kicker">Kompetensi & Tindakan Wajib Sampai Tuntas</div>', unsafe_allow_html=True)
+            if isinstance(komp, dict):
+                st.markdown("**1. Tindakan Utama yang Harus Dilaksanakan**")
+                for idx, item in enumerate(komp.get("tindakan_wajib", []), 1):
+                    st.markdown(f"- **{idx}.** {item}")
+                st.markdown("**2. Pasca Tindakan & Tindak Lanjut Sampai Tuntas**")
+                for item in komp.get("pasca_tindakan", []):
+                    st.markdown(f"- ✅ {item}")
+            else:
+                st.markdown(str(komp))
+            st.markdown("</div>", unsafe_allow_html=True)
+
+        with tab_17:
+            c_ref1, c_ref2 = st.columns([3, 1])
+            with c_ref1:
+                st.caption("Disusun otomatis dari cache topik dan maksimal 3-5 chunk RAGFlow (tanpa mengarang nomor halaman).")
+            with c_ref2:
+                force_17 = st.button("↻ Muat ulang 17 bagian", use_container_width=True)
+
+            cache_key_17 = blok_dipilih.lower()
+            res_17 = st.session_state.materi_17_cache.get(cache_key_17)
+            if force_17 or res_17 is None:
+                try:
+                    with st.spinner("Menyusun Materi OSCE 17 Bagian..."):
+                        res_17 = rag_pipeline.build_materi_17_bagian(blok_dipilih, force_refresh=force_17)
+                        st.session_state.materi_17_cache[cache_key_17] = res_17
+                except Exception as exc:
+                    st.error(f"Gagal menyusun materi 17 bagian: {exc}")
+                    res_17 = None
+
+            if res_17 is not None:
+                st.caption(
+                    f"Status: {'Cache' if res_17.from_cache else 'Baru'} · "
+                    f"Retrieval RAGFlow: {'Aktif' if res_17.used_retrieval else 'Fallback umum'}"
+                )
+                for key, label in MATERI_17_BAGIAN:
+                    isi = res_17.sections_17.get(key, "")
+                    with st.expander(label, expanded=(key in ("definisi", "diagnosis_kerja", "tatalaksana_farmakologi", "edukasi_red_flags_rujukan"))):
+                        st.markdown(isi)
+                if res_17.sources:
+                    ref_txt = ", ".join(s.format_label() for s in res_17.sources)
+                    st.info(f"**Source Reference:** {ref_txt}")
+                else:
+                    st.caption("**Source Reference:** Pengetahuan umum klinis (tidak ada chunk RAGFlow yang cocok/tersedia).")
+
+        with tab_diskusi:
+            st.caption("Intent gate aktif: sapaan atau pertanyaan umum tidak memicu retrieval; pertanyaan klinis mengambil 3-5 chunk RAGFlow.")
+            for msg in st.session_state.diskusi_history:
+                with st.chat_message(msg["role"]):
+                    st.markdown(msg["content"])
+            if q_diskusi := st.chat_input("Tanyakan alur anamnesis, diagnosis banding, terapi, atau panduan aplikasi..."):
+                st.session_state.diskusi_history.append({"role": "user", "content": q_diskusi})
+                try:
+                    with st.spinner("Memproses diskusi..."):
+                        hasil_diskusi = rag_pipeline.answer_diskusi_ai(
+                            query=q_diskusi,
+                            active_topic=blok_dipilih,
+                            history=st.session_state.diskusi_history,
+                        )
+                    st.session_state.diskusi_history.append({"role": "assistant", "content": hasil_diskusi.content})
+                except Exception as exc:
+                    st.error(f"Gagal memproses diskusi: {exc}")
+                st.rerun()
 
 elif menu == "Tips & Trik OSCE":
     _render_notif_non_medis()
@@ -1421,12 +1535,10 @@ elif menu == "Simulasi Ujian (AI)":
         st.caption("Ajukan pertanyaan seperti saat bertemu pasien. AI hanya akan menjawab berdasarkan informasi dalam skenario.")
         if not st.session_state.chat_history:
             st.info("Mulai anamnesis dengan salam, perkenalan, dan pertanyaan terbuka mengenai keluhan utama.")
-        for idx, msg in enumerate(st.session_state.chat_history):
+        for msg in st.session_state.chat_history:
             with st.chat_message(msg["role"]):
                 st.caption("Dokter (Anda)" if msg["role"] == "user" else "Pasien (AI)")
                 st.markdown(msg["content"])
-                if msg["role"] == "assistant":
-                    render_tts_button(msg["content"], label="🔊 Suara Pasien", key_suffix=f"msg_{idx}")
         if prompt := st.chat_input("Ketik pertanyaan anamnesis sebagai dokter..."):
             st.session_state.chat_history.append({"role": "user", "content": prompt})
             try:
@@ -1495,6 +1607,7 @@ Berikan evaluasi terstruktur dan jangan mengarang temuan yang tidak ditulis maha
                         messages=[{"role": "user", "content": prompt_eval}],
                         temperature=0.3,
                         json_mode=False,
+                        purpose="evaluasi_osce",
                     )
                 st.session_state.evaluasi_terakhir = eval_text or "Evaluasi tidak menghasilkan teks."
             except Exception as exc:
@@ -1502,6 +1615,5 @@ Berikan evaluasi terstruktur dan jangan mengarang temuan yang tidak ditulis maha
 
         if st.session_state.evaluasi_terakhir:
             st.markdown('<div class="osce-panel"><div class="osce-kicker">Hasil evaluasi penguji</div>', unsafe_allow_html=True)
-            render_tts_button(st.session_state.evaluasi_terakhir, label="🔊 Bacakan Evaluasi", key_suffix="eval")
             st.markdown(st.session_state.evaluasi_terakhir)
             st.markdown("</div>", unsafe_allow_html=True)
