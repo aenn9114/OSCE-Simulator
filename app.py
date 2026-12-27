@@ -12,13 +12,9 @@ import requests
 import streamlit as st
 
 from audio_ambience import render_lofi_and_keyboard_audio
-<<<<<<< Updated upstream
-from google_drive_service import DriveMappingEntry, DriveStateStore, GoogleDriveService
-=======
 from google_drive_service import DriveStateStore, GoogleDriveService
 from medical_library import render_medical_library_page
 from medical_rag import NeonMedicalRag, NeonMedicalRetriever
->>>>>>> Stashed changes
 from rag_pipeline import MATERI_17_BAGIAN, RagOscePipeline
 from token_monitor import TokenMonitor
 
@@ -721,13 +717,8 @@ medical_rag_retriever = NeonMedicalRetriever(medical_rag_db) if DATABASE_URL els
 
 rag_pipeline = RagOscePipeline(
     llm_caller=panggil_llm,
-<<<<<<< Updated upstream
-    retriever=None,
-    dataset_id="",
-=======
     retriever=medical_rag_retriever,
     dataset_id="medical_library",
->>>>>>> Stashed changes
     top_k=4,
     similarity_threshold=0.0,
 )
@@ -1331,23 +1322,7 @@ if menu == "Dashboard":
 
 elif menu == "Medical Library":
     _render_notif_non_medis()
-<<<<<<< Updated upstream
-    st.markdown("### Google Drive Medical Library")
-    st.info(
-        "Folder Google Drive tetap menjadi tempat penyimpanan dokumen. "
-        "Pemrosesan dokumen dan pencarian referensi akan dihubungkan melalui backend Medical Library yang baru."
-    )
-    st.markdown(
-        """
-        **Status komponen**
-        - Google Drive OAuth: konfigurasi tetap dipertahankan.
-        - Gemini dan Groq: tetap aktif sebagai model AI.
-        - Retrieval referensi medis: menunggu integrasi Custom RAG / RAG-Anything.
-        """
-    )
-=======
     render_medical_library_page(drive_service=drive_service, database_url=DATABASE_URL)
->>>>>>> Stashed changes
 
 elif menu == "Daftar Kompetensi & Materi":
     _render_notif_non_medis()
