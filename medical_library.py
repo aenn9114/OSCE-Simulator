@@ -1,187 +1,173 @@
 from __future__ import annotations
 
-from typing import Any, Callable
+import secrets
+from typing import Any
+
 import streamlit as st
 
-from google_drive_service import DriveMappingEntry, GoogleDriveService
+from google_drive_service import GoogleDriveService
+from medical_rag import NeonMedicalRag
 
 
-def _status_badge(status: str) -> str:
-    s = (status or "").lower()
-    if s in ("synced", "updated", "indexed", "ready"):
-        return f'<span class="osce-chip">✅ {status}</span>'
-    if s == "deleted":
-        return '<span class="osce-chip">🗑️ deleted</span>'
-    if s == "error":
-        return '<span class="osce-chip">⚠️ error</span>'
-    return f'<span class="osce-chip">⏳ {status or "pending"}</span>'
+def _handle_oauth_callback(drive_service: GoogleDriveService) -> None:
+    params = st.query_params
+    code = params.get("code")
+    state = params.get("state")
+    if not code:
+        return
+    expected_state = st.session_state.get("gdrive_oauth_state")
+    if expected_state and state and state != expected_state:
+        st.error("State OAuth Google Drive tidak cocok. Coba hubungkan ulang.")
+        return
+    try:
+        tokens = drive_service.exchange_code_for_tokens(str(code))
+        if tokens.get("access_token"):
+            st.session_state["gdrive_access_token"] = tokens["access_token"]
+        if tokens.get("refresh_token"):
+            st.session_state["gdrive_refresh_token"] = tokens["refresh_token"]
+        st.session_state.pop("gdrive_oauth_state", None)
+        st.query_params.clear()
+        st.success("Google Drive berhasil dihubungkan.")
+    except Exception as exc:
+        st.error(f"Gagal menghubungkan Google Drive: {exc}")
 
 
-def render_medical_library_page(
-    *,
-    drive_service: GoogleDriveService,
-    ragflow_connected: bool,
-    ragflow_status_text: str,
-    dataset_id: str,
-    on_sync_now: Callable[[str, str], tuple[dict[str, DriveMappingEntry], dict[str, Any]]],
-) -> None:
-    """Halaman Medical Library dengan gaya Dark Glassmorphism + Medical Teal OSCE Simulator."""
-    state_store_raw = drive_service.store.load() if drive_service.store else {}
-    mappings: dict[str, DriveMappingEntry] = drive_service.load_mappings()
+def render_medical_library_page(*, drive_service: GoogleDriveService, database_url: str) -> None:
+    db = NeonMedicalRag(database_url)
+    _handle_oauth_callback(drive_service)
 
-    access_token = str(st.session_state.get("gdrive_access_token") or "").strip()
-    refresh_token = str(st.session_state.get("gdrive_refresh_token") or "").strip()
+    access_token = str(st.session_state.get("gdrive_access_token", "")).strip()
+    refresh_token = str(st.session_state.get("gdrive_refresh_token", "")).strip()
 
-    drive_connected = False
-    drive_status_text = "Belum terhubung"
-    if access_token:
-        drive_connected, drive_status_text = drive_service.check_connection(access_token)
-        if not drive_connected and refresh_token and drive_service.is_oauth_configured():
-            try:
-                tok = drive_service.refresh_access_token(refresh_token)
-                new_token = str(tok.get("access_token") or "").strip()
-                if new_token:
-                    st.session_state["gdrive_access_token"] = new_token
-                    access_token = new_token
-                    drive_connected, drive_status_text = drive_service.check_connection(access_token)
-            except Exception:
-                pass
+    st.markdown("### Medical Library Cloud")
+    st.caption("Google Drive sebagai sumber dokumen · Neon sebagai database indeks dan pencarian.")
 
-    total_docs = len([m for m in mappings.values() if m.sync_status != "deleted"])
-    indexed_docs = len(
-        [m for m in mappings.values() if m.ragflow_document_id and m.sync_status in ("synced", "updated")]
-    )
-    last_sync = str(state_store_raw.get("last_sync_at") or "-")
-    last_error = str(state_store_raw.get("last_error") or "")
+    try:
+        health = db.health() if db.configured else None
+        connected = bool(health)
+    except Exception as exc:
+        health = None
+        connected = False
+        db_error = str(exc)
+    else:
+        db_error = ""
 
-    # KPI Row
-    k1, k2, k3, k4 = st.columns(4)
-    k1.metric("Total Dokumen", total_docs)
-    k2.metric("Terindeks di RAGFlow", indexed_docs)
-    k3.metric("Google Drive", "Connected" if drive_connected else "Disconnected")
-    k4.metric("RAGFlow", "Connected" if ragflow_connected else "Disconnected")
-
-    # Status Panel (Glassmorphism)
-    st.markdown('<div class="osce-panel"><div class="osce-kicker">Koneksi & Sinkronisasi</div>', unsafe_allow_html=True)
-    c_info, c_act = st.columns([3, 1.4])
-    with c_info:
-        folder_name = str(
-            st.session_state.get("gdrive_folder_name")
-            or state_store_raw.get("folder_name")
-            or drive_service.default_folder_name
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Neon Database", "Terhubung" if connected else "Belum terhubung")
+    c2.metric("Google Drive", "Terhubung" if access_token else "Belum login")
+    c3.metric("pgvector", health.get("pgvector_version", "Tidak terdeteksi") if health else "—")
+    if connected:
+        st.caption(
+            f"Database: `{health['database_name']}` · Role: `{health['database_role']}` · "
+            f"Dokumen: {health['document_count']} · Chunks: {health['chunk_count']}"
         )
-        st.markdown(f"**Folder Sumber:** `{folder_name}` · **Dataset RAGFlow:** `{dataset_id or 'Belum diatur'}`")
-        st.caption(f"Drive: {drive_status_text} · RAGFlow: {ragflow_status_text} · Sinkronisasi terakhir: {last_sync}")
-    with c_act:
-        b1, b2 = st.columns(2)
-        sync_clicked = b1.button("🔄 Sync Now", type="primary", use_container_width=True, key="ml_sync_now")
-        refresh_clicked = b2.button("↻ Refresh", use_container_width=True, key="ml_refresh")
-    st.markdown("</div>", unsafe_allow_html=True)
+        if not health.get("application_role_ok"):
+            st.warning("Koneksi berhasil, tetapi role bukan osce_medical_library_app. Gunakan connection string role aplikasi dengan hak akses terbatas.")
+    elif not db.configured:
+        st.warning("DATABASE_URL belum ditemukan. Tambahkan ke Streamlit Secrets.")
+    else:
+        st.error(f"Koneksi Neon gagal: {db_error}")
 
-    if last_error:
-        st.error(f"⚠️ **Indikator Error Sinkronisasi:** {last_error}")
+    st.caption("Catatan keamanan: token OAuth Drive hanya disimpan di session Streamlit dan tidak ditulis ke file. Setelah session atau runtime berakhir, hubungkan ulang Google Drive. Penyimpanan refresh token terenkripsi di database akan ditambahkan sebelum sinkronisasi otomatis terjadwal.")
 
-    # OAuth 2.0 & Folder Selector
-    with st.expander("🔐 Koneksi Google Drive (OAuth 2.0) & Pilih Folder", expanded=not drive_connected):
-        if drive_service.is_oauth_configured():
-            auth_url = drive_service.build_auth_url(state="osce-medical-library", prefer_scoped=True)
-            st.link_button("Hubungkan Google Drive", auth_url, use_container_width=False)
-            auth_code = st.text_input(
-                "Tempel Authorization Code (setelah redirect OAuth)",
-                type="password",
-                key="gdrive_auth_code_input",
-            )
-            if st.button("Tukar Code & Simpan Token Sesi", key="gdrive_exchange_btn"):
+    with st.expander("Koneksi Google Drive", expanded=not access_token):
+        if not drive_service.is_configured:
+            st.warning("Konfigurasi GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET, dan GOOGLE_OAUTH_REDIRECT_URI belum lengkap.")
+        else:
+            oauth_state = st.session_state.get("gdrive_oauth_state") or secrets.token_urlsafe(24)
+            st.session_state["gdrive_oauth_state"] = oauth_state
+            st.link_button("Hubungkan Google Drive (OAuth)", drive_service.build_authorization_url(state=oauth_state))
+        col_refresh, col_disconnect = st.columns(2)
+        with col_refresh:
+            if st.button("Refresh token Drive", disabled=not refresh_token):
                 try:
-                    tokens = drive_service.exchange_code_for_tokens(auth_code)
-                    if tokens.get("access_token"):
-                        st.session_state["gdrive_access_token"] = tokens["access_token"]
-                    if tokens.get("refresh_token"):
-                        st.session_state["gdrive_refresh_token"] = tokens["refresh_token"]
-                    st.success("Token Google Drive berhasil disimpan pada sesi ini.")
+                    refreshed = drive_service.refresh_access_token(refresh_token)
+                    if refreshed.get("access_token"):
+                        st.session_state["gdrive_access_token"] = refreshed["access_token"]
+                    if refreshed.get("refresh_token"):
+                        st.session_state["gdrive_refresh_token"] = refreshed["refresh_token"]
+                    st.success("Access token Google Drive diperbarui.")
                     st.rerun()
                 except Exception as exc:
-                    st.error(f"Gagal menukar token OAuth: {exc}")
-        else:
-            st.info(
-                "Set `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, dan `GOOGLE_OAUTH_REDIRECT_URI` "
-                "di Secrets/env untuk login OAuth penuh."
+                    st.error(f"Gagal refresh token: {exc}")
+        with col_disconnect:
+            if st.button("Putuskan Drive", disabled=not access_token):
+                st.session_state.pop("gdrive_access_token", None)
+                st.session_state.pop("gdrive_refresh_token", None)
+                st.rerun()
+
+    st.markdown("#### Sinkronisasi metadata Google Drive")
+    st.info(
+        "Scan menyimpan metadata file ke Neon. Tombol pemrosesan berikutnya mengekstrak teks dari PDF berbasis teks, DOCX, TXT, dan Markdown di runtime Streamlit Cloud. "
+        "PDF scan ditandai untuk OCR lanjutan; embedding cloud akan ditambahkan pada tahap berikutnya."
+    )
+    default_folder = drive_service.default_folder_name
+    folder_name = st.text_input("Nama folder Drive", value=st.session_state.get("gdrive_folder_name", default_folder))
+    folder_id = st.text_input("Folder ID (opsional)", value=st.session_state.get("gdrive_folder_id", ""))
+    st.session_state["gdrive_folder_name"] = folder_name
+    st.session_state["gdrive_folder_id"] = folder_id
+
+    if st.button("Scan folder dan simpan metadata", type="primary", disabled=not (connected and access_token)):
+        try:
+            with st.spinner("Membaca daftar file Google Drive dan menyimpan metadata ke Neon..."):
+                report = db.scan_drive_metadata(drive_service, access_token, folder_id, folder_name)
+            st.success(
+                f"Scan selesai: {report['total_seen']} file · {report['inserted']} baru · "
+                f"{report['changed']} berubah · {report['unchanged']} tidak berubah."
             )
+            st.rerun()
+        except Exception as exc:
+            st.error(f"Gagal scan Google Drive: {exc}")
 
-        if drive_connected:
+    if connected and access_token:
+        if st.button("Proses dokumen pending (maks. 3 file)", help="Ekstraksi teks pada runtime Streamlit Cloud. PDF scan ditandai untuk OCR lanjutan."):
             try:
-                folders = drive_service.list_folders(access_token)
-                if folders:
-                    labels = [f"{f['name']} ({f['id'][:8]}...)" for f in folders]
-                    id_map = {labels[i]: folders[i] for i in range(len(folders))}
-                    current_id = st.session_state.get("gdrive_folder_id") or state_store_raw.get("folder_id")
-                    default_idx = 0
-                    for idx, f in enumerate(folders):
-                        if f["id"] == current_id or f["name"].lower() == drive_service.default_folder_name.lower():
-                            default_idx = idx
-                            break
-                    chosen = st.selectbox("Folder Sumber Medical Library", labels, index=default_idx, key="ml_folder_select")
-                    sel = id_map[chosen]
-                    st.session_state["gdrive_folder_id"] = sel["id"]
-                    st.session_state["gdrive_folder_name"] = sel["name"]
-            except Exception as exc:
-                st.warning(f"Gagal memuat daftar folder Drive: {exc}")
-
-    # Eksekusi Sync Now
-    if sync_clicked:
-        folder_id = str(st.session_state.get("gdrive_folder_id") or state_store_raw.get("folder_id") or "").strip()
-        folder_name = str(
-            st.session_state.get("gdrive_folder_name")
-            or state_store_raw.get("folder_name")
-            or drive_service.default_folder_name
-        )
-        if not drive_connected:
-            st.warning("Hubungkan Google Drive terlebih dahulu sebelum menjalankan Sync Now.")
-        elif not ragflow_connected or not dataset_id:
-            st.warning("Koneksi RAGFlow atau Dataset ID belum siap.")
-        else:
-            try:
-                with st.spinner("Menyinkronkan dokumen incremental ke RAGFlow..."):
-                    if not folder_id:
-                        resolved = drive_service.resolve_library_folder(access_token)
-                        folder_id, folder_name = resolved["id"], resolved["name"]
-                        st.session_state["gdrive_folder_id"] = folder_id
-                        st.session_state["gdrive_folder_name"] = folder_name
-                    mappings, report = on_sync_now(folder_id, folder_name)
+                with st.spinner("Mengunduh dan mengekstrak teks dokumen di cloud..."):
+                    indexing_report = db.index_pending_drive_files(drive_service, access_token, max_files=3)
                 st.success(
-                    f"Sinkronisasi selesai: +{report.get('uploaded', 0)} baru, "
-                    f"~{report.get('updated', 0)} diperbarui, "
-                    f"={report.get('skipped', 0)} dilewati, "
-                    f"-{report.get('deleted_or_disabled', 0)} dihapus/nonaktif."
+                    f"Batch selesai: {indexing_report['processed']} diproses · "
+                    f"{indexing_report['needs_review']} perlu review · {indexing_report['failed']} gagal · "
+                    f"{indexing_report['chunks']} chunks dibuat."
                 )
-                if report.get("errors"):
-                    st.warning("Beberapa item gagal: " + "; ".join(report["errors"][:3]))
+                for message in indexing_report["messages"]:
+                    st.warning(message)
                 st.rerun()
             except Exception as exc:
-                st.error(f"Sinkronisasi gagal: {exc}")
+                st.error(f"Pemrosesan dokumen gagal: {exc}")
 
-    if refresh_clicked:
-        st.rerun()
+    if connected:
+        try:
+            documents = db.list_documents(limit=200)
+            st.markdown("#### Dokumen terdaftar")
+            if documents:
+                st.dataframe(
+                    [{
+                        "Nama dokumen": d["file_name"],
+                        "Tipe": d["mime_type"],
+                        "Status indexing": d["processing_status"],
+                        "Terakhir diubah di Drive": d["drive_modified_time"],
+                        "Halaman": d["page_count"],
+                    } for d in documents],
+                    use_container_width=True,
+                    hide_index=True,
+                )
+            else:
+                st.info("Belum ada dokumen. Hubungkan Drive lalu scan folder Medical Library.")
+        except Exception as exc:
+            st.error(f"Gagal membaca daftar dokumen: {exc}")
 
-    # Daftar Dokumen
-    st.markdown('<div class="osce-panel"><div class="osce-kicker">Daftar Dokumen Medical Library</div>', unsafe_allow_html=True)
-    if not mappings:
-        st.info("Belum ada dokumen yang tercatat. Hubungkan Google Drive lalu klik **Sync Now**.")
-    else:
-        categories = sorted({m.category for m in mappings.values() if m.category})
-        filter_cat = st.selectbox("Filter Kategori", ["Semua"] + categories, key="ml_cat_filter")
-        rows = []
-        for m in mappings.values():
-            if filter_cat != "Semua" and m.category != filter_cat:
-                continue
-            size_kb = round((m.size_bytes or 0) / 1024, 1)
-            rows.append({
-                "Nama File": m.name,
-                "Kategori": m.category,
-                "Ukuran (KB)": size_kb,
-                "Modified": m.modified_time or "-",
-                "RAGFlow Doc ID": (m.ragflow_document_id[:12] + "…") if m.ragflow_document_id else "-",
-                "Status": m.sync_status,
-            })
-        st.table(rows)
-    st.markdown("</div>", unsafe_allow_html=True)
+        st.markdown("#### Uji pencarian referensi")
+        query = st.text_input("Kata kunci medis", placeholder="Contoh: kejang demam kompleks")
+        if st.button("Cari di Medical Library", disabled=not query.strip()):
+            try:
+                hits = db.search_keyword(query, top_k=5)
+                if not hits:
+                    st.info("Belum ada potongan teks terindeks yang cocok. Dokumen perlu diproses dan diindeks terlebih dahulu.")
+                for hit in hits:
+                    title = f"{hit['document_name']} · halaman {hit.get('page') or 'NR'}"
+                    with st.expander(title):
+                        st.write(hit["content"])
+                        if hit.get("source_url"):
+                            st.link_button("Buka dokumen di Google Drive", hit["source_url"])
+            except Exception as exc:
+                st.error(f"Pencarian gagal: {exc}")

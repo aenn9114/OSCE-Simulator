@@ -27,7 +27,7 @@ MATERI_17_BAGIAN: tuple[tuple[str, str], ...] = (
 )
 
 
-class RagflowRetriever(Protocol):
+class MedicalLibraryRetriever(Protocol):
     def retrieve_chunks(
         self,
         *,
@@ -158,7 +158,7 @@ def _build_sources(chunks: list[dict[str, Any]]) -> list[SourceReference]:
 
 def _format_chunks_for_prompt(chunks: list[dict[str, Any]]) -> str:
     if not chunks:
-        return "(Tidak ada potongan dokumen yang diambil dari RAGFlow.)"
+        return "(Belum ada potongan dokumen yang ditemukan di Medical Library.)"
     blocks: list[str] = []
     for idx, ch in enumerate(chunks[:5], 1):
         doc_name = str(ch.get("document_name") or "Dokumen Medical Library").strip()
@@ -192,7 +192,7 @@ def format_17_sections_markdown(topic: str, sections: dict[str, str], sources: l
         ref_items = ", ".join(s.format_label() for s in sources)
         lines.append(f"**Source Reference**\n\n{ref_items}")
     else:
-        lines.append("**Source Reference**\n\nPengetahuan umum klinis (tidak ada chunk RAGFlow yang cocok/tersedia).")
+        lines.append("**Source Reference**\n\nPengetahuan umum klinis (belum ada chunk Medical Library yang cocok/tersedia).")
     return "\n\n".join(lines)
 
 
@@ -208,7 +208,7 @@ class RagOscePipeline:
         self,
         *,
         llm_caller: Callable[..., str],
-        retriever: RagflowRetriever | None = None,
+        retriever: MedicalLibraryRetriever | None = None,
         dataset_id: str = "",
         top_k: int = 4,
         similarity_threshold: float = 0.2,
@@ -221,7 +221,7 @@ class RagOscePipeline:
         self._materi_cache: dict[str, PipelineResult] = {}
 
     def _retrieve_bounded(self, query: str) -> tuple[list[dict[str, Any]], list[SourceReference]]:
-        if self.retriever is None or not self.dataset_id:
+        if self.retriever is None:
             return [], []
         try:
             chunks = self.retriever.retrieve_chunks(
@@ -255,7 +255,8 @@ class RagOscePipeline:
         keys_spec = ", ".join(f'"{k}": "ringkasan padat akurat"' for k, _ in MATERI_17_BAGIAN)
         prompt = (
             f"Susun materi OSCE dokter umum untuk topik: '{clean_topic}'.\n"
-            f"Gunakan potongan referensi berikut jika relevan (jangan mengarang nomor halaman):\n{context_block}\n\n"
+            f"Gunakan potongan referensi Medical Library berikut jika relevan (jangan mengarang nomor halaman):\n{context_block}\n\n"
+            "Jika konteks kosong atau tidak mendukung suatu bagian, jangan mengklaim bahwa bagian itu berasal dari dokumen. Tandai perlunya verifikasi.\n"
             f"Keluarkan HANYA JSON valid dengan keys: {{{keys_spec}}}"
         )
 
@@ -327,15 +328,16 @@ class RagOscePipeline:
         prompt = (
             f"Topik aktif: {active_topic or '(tidak ada)'}\n"
             f"Riwayat singkat:\n{hist_text or '(kosong)'}\n\n"
-            f"Konteks RAGFlow (maks 5 chunk):\n{context_block}\n\n"
+            f"Konteks Medical Library (maks 5 chunk):\n{context_block}\n\n"
             f"Pertanyaan mahasiswa: {clean_q}\n\n"
-            "Jawab terstruktur untuk kompetensi dokter umum. Jika ada rujukan dari konteks, "
-            "cantumkan bagian Source Reference di akhir tanpa mengarang nomor halaman."
+            "Jawab terstruktur untuk kompetensi dokter umum. Jika konteks kosong, nyatakan bahwa referensi Medical Library belum ditemukan dan pisahkan penjelasan umum dari informasi bersumber. "
+            "Jangan mengarang nama dokumen, kutipan, atau nomor halaman. Untuk dosis obat dan keputusan klinis berisiko tinggi, nyatakan perlunya verifikasi pada pedoman resmi bila sumber tidak tersedia."
         )
         answer = self.llm_caller(
             system_instruction=(
-                "Kamu mentor klinis OSCE dokter umum. Prioritaskan konteks RAGFlow bila relevan, "
-                "nyatakan batas ketidakpastian dengan jujur, dan hindari fabrikasi halaman."
+                "Kamu mentor klinis OSCE dokter umum. Prioritaskan konteks Medical Library bila tersedia. "
+                "Jangan mengklaim jawaban bersumber dari dokumen jika retrieval tidak menemukan sumber. "
+                "Nyatakan batas ketidakpastian dengan jujur dan hindari fabrikasi referensi maupun nomor halaman."
             ),
             messages=[{"role": "user", "content": prompt}],
             temperature=0.4,

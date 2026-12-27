@@ -12,7 +12,13 @@ import requests
 import streamlit as st
 
 from audio_ambience import render_lofi_and_keyboard_audio
+<<<<<<< Updated upstream
 from google_drive_service import DriveMappingEntry, DriveStateStore, GoogleDriveService
+=======
+from google_drive_service import DriveStateStore, GoogleDriveService
+from medical_library import render_medical_library_page
+from medical_rag import NeonMedicalRag, NeonMedicalRetriever
+>>>>>>> Stashed changes
 from rag_pipeline import MATERI_17_BAGIAN, RagOscePipeline
 from token_monitor import TokenMonitor
 
@@ -27,9 +33,17 @@ def _get_secret(key: str, default: str = "") -> str:
     if val:
         return val
     try:
-        return str(st.secrets.get(key, default) or "").strip()
+        val = str(st.secrets.get(key, "") or "").strip()
+        if val:
+            return val
+        neon_section = st.secrets.get("neon", {})
+        if hasattr(neon_section, "get"):
+            val = str(neon_section.get(key, "") or "").strip()
+            if val:
+                return val
     except Exception:
-        return default
+        pass
+    return default
 
 
 API_KEY = _get_secret("GEMINI_API_KEY")
@@ -48,6 +62,7 @@ GROQ_MODEL = _get_secret("GROQ_MODEL", "llama-3.3-70b-versatile")
 GOOGLE_OAUTH_CLIENT_ID = _get_secret("GOOGLE_OAUTH_CLIENT_ID")
 GOOGLE_OAUTH_CLIENT_SECRET = _get_secret("GOOGLE_OAUTH_CLIENT_SECRET")
 GOOGLE_OAUTH_REDIRECT_URI = _get_secret("GOOGLE_OAUTH_REDIRECT_URI")
+DATABASE_URL = _get_secret("DATABASE_URL")
 
 st.set_page_config(page_title="OSCE Simulator | Medical Learning", page_icon="🩺", layout="wide")
 
@@ -701,12 +716,20 @@ def panggil_llm(
     raise RuntimeError("Tambahkan GEMINI_API_KEY atau GROQ_API_KEY pada file .env atau Streamlit Secrets.")
 
 
+medical_rag_db = NeonMedicalRag(DATABASE_URL)
+medical_rag_retriever = NeonMedicalRetriever(medical_rag_db) if DATABASE_URL else None
+
 rag_pipeline = RagOscePipeline(
     llm_caller=panggil_llm,
+<<<<<<< Updated upstream
     retriever=None,
     dataset_id="",
+=======
+    retriever=medical_rag_retriever,
+    dataset_id="medical_library",
+>>>>>>> Stashed changes
     top_k=4,
-    similarity_threshold=0.2,
+    similarity_threshold=0.0,
 )
 
 
@@ -1308,6 +1331,7 @@ if menu == "Dashboard":
 
 elif menu == "Medical Library":
     _render_notif_non_medis()
+<<<<<<< Updated upstream
     st.markdown("### Google Drive Medical Library")
     st.info(
         "Folder Google Drive tetap menjadi tempat penyimpanan dokumen. "
@@ -1321,6 +1345,9 @@ elif menu == "Medical Library":
         - Retrieval referensi medis: menunggu integrasi Custom RAG / RAG-Anything.
         """
     )
+=======
+    render_medical_library_page(drive_service=drive_service, database_url=DATABASE_URL)
+>>>>>>> Stashed changes
 
 elif menu == "Daftar Kompetensi & Materi":
     _render_notif_non_medis()

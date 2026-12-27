@@ -1,5 +1,8 @@
-﻿streamlit
-python-dotenv
-google-genai
-requests
-gtts
+streamlit>=1.42
+python-dotenv>=1.0
+google-genai>=1.0
+requests>=2.31
+gtts>=2.5
+psycopg[binary]>=3.2
+pypdf>=5.0
+python-docx>=1.1
