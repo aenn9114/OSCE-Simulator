@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import random
@@ -18,11 +19,9 @@ from medical_rag import NeonMedicalRag, NeonMedicalRetriever
 from rag_pipeline import MATERI_17_BAGIAN, RagOscePipeline
 from token_monitor import TokenMonitor
 
-# Load .env dari folder proyek
 BASE_DIR = Path(__file__).resolve().parent
 ENV_PATH = BASE_DIR / ".env"
 load_dotenv(dotenv_path=ENV_PATH, override=True)
-
 
 def _get_secret(key: str, default: str = "") -> str:
     val = (os.getenv(key) or "").strip()
@@ -41,14 +40,12 @@ def _get_secret(key: str, default: str = "") -> str:
         pass
     return default
 
-
 API_KEY = _get_secret("GEMINI_API_KEY")
 raw_model = _get_secret("GEMINI_MODEL", "gemini-3.5-flash-lite")
 MODEL_NAME = raw_model.removeprefix("models/") or "gemini-3.5-flash-lite"
 if "2.5" in MODEL_NAME:
     MODEL_NAME = "gemini-3.5-flash-lite"
 
-# Model ditentukan dari .env / Secrets, bukan dari tampilan sidebar.
 MODEL_ACTIVE = MODEL_NAME
 
 GROQ_API_KEY = _get_secret("GROQ_API_KEY")
@@ -60,7 +57,7 @@ GOOGLE_OAUTH_CLIENT_SECRET = _get_secret("GOOGLE_OAUTH_CLIENT_SECRET")
 GOOGLE_OAUTH_REDIRECT_URI = _get_secret("GOOGLE_OAUTH_REDIRECT_URI")
 DATABASE_URL = _get_secret("DATABASE_URL")
 
-st.set_page_config(page_title="OSCE Simulator | Medical Learning", page_icon="🩺", layout="wide")
+st.set_page_config(page_title="OSCE Simulator | Clinical Learning Workspace", page_icon="🩺", layout="wide", initial_sidebar_state="expanded")
 
 if not API_KEY and not GROQ_API_KEY:
     st.error("GEMINI_API_KEY atau GROQ_API_KEY belum ditemukan di file `.env` atau Streamlit Secrets.")
@@ -77,6 +74,19 @@ drive_service = GoogleDriveService(
 )
 
 COLOR_PRESETS = {
+    "Soft Academic": {
+        "accent": "#7774C9",
+        "hero_start": "#EEEAFE",
+        "hero_end": "#E5F2FF",
+        "dash_bg_light": "#F7F8FD",
+        "dash_surface_light": "#FFFFFF",
+        "sb_bg_light": "#FCFCFF",
+        "sb_active_light": "#F0EEFF",
+        "dash_bg_dark": "#111629",
+        "dash_surface_dark": "#1B2340",
+        "sb_bg_dark": "#151B31",
+        "sb_active_dark": "#302D58",
+    },
     "Medical Teal": {
         "accent": "#159A98",
         "hero_start": "#17324D",
@@ -262,9 +272,9 @@ COLOR_PRESETS = {
 }
 
 DEFAULT_UI = {
-    "ui_theme": "Dark",
-    "color_preset": "Medical Teal",
-    "radius_px": 12,
+    "ui_theme": "Light",
+    "color_preset": "Soft Academic",
+    "radius_px": 16,
 }
 
 for key, val in [
@@ -300,11 +310,15 @@ for key, val in DEFAULT_UI.items():
     if key not in st.session_state:
         st.session_state[key] = val
 
+if st.session_state.get("_ui_design_version") != "atmospheric-workspace-v2":
+    st.session_state.ui_theme = "Light"
+    st.session_state.color_preset = "Violet Calm"
+    st.session_state.radius_px = 13
+    st.session_state["_ui_design_version"] = "atmospheric-workspace-v2"
 
 def _reset_ui() -> None:
     for k, v in DEFAULT_UI.items():
         st.session_state[k] = v
-
 
 def _hex_to_rgba(hex_color: str, alpha: float) -> str:
     bersih = (hex_color or "#159A98").lstrip("#")
@@ -313,10 +327,50 @@ def _hex_to_rgba(hex_color: str, alpha: float) -> str:
     r, g, b = int(bersih[0:2], 16), int(bersih[2:4], 16), int(bersih[4:6], 16)
     return f"rgba({r},{g},{b},{alpha})"
 
+def _hex_rgb(hex_color: str) -> tuple[int, int, int]:
+    raw = (hex_color or "#000000").lstrip("#")
+    if len(raw) != 6:
+        raw = "000000"
+    return tuple(int(raw[i:i + 2], 16) for i in (0, 2, 4))
+
+def _relative_luminance(hex_color: str) -> float:
+    channels = []
+    for value in _hex_rgb(hex_color):
+        c = value / 255
+        channels.append(c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4)
+    return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
+
+def _contrast_ratio(color_a: str, color_b: str) -> float:
+    l1, l2 = sorted((_relative_luminance(color_a), _relative_luminance(color_b)), reverse=True)
+    return (l1 + 0.05) / (l2 + 0.05)
+
+def _best_text_color(background: str) -> str:
+    """Pilih teks hitam/putih dengan rasio kontras terbaik terhadap satu warna."""
+    white, dark = "#FFFFFF", "#000000"
+    return white if _contrast_ratio(white, background) >= _contrast_ratio(dark, background) else dark
+
+def _best_gradient_text(start: str, end: str) -> str:
+    """Pilih warna teks yang paling terbaca pada kedua ujung gradasi."""
+    candidates = ("#FFFFFF", "#202B45")
+    return max(candidates, key=lambda fg: min(_contrast_ratio(fg, start), _contrast_ratio(fg, end)))
+
+def _contrast_safe_accent(accent: str, surface: str, minimum: float = 4.5) -> str:
+    """Gelapkan/terangkan aksen hanya untuk teks agar terbaca pada permukaan."""
+    if _contrast_ratio(accent, surface) >= minimum:
+        return accent
+    target = (0, 0, 0) if _relative_luminance(surface) > 0.5 else (255, 255, 255)
+    base = _hex_rgb(accent)
+    for step in range(1, 101):
+        amount = step / 100
+        mixed = tuple(round(base[i] * (1 - amount) + target[i] * amount) for i in range(3))
+        candidate = "#" + "".join(f"{part:02X}" for part in mixed)
+        if _contrast_ratio(candidate, surface) >= minimum:
+            return candidate
+    return "#000000" if _relative_luminance(surface) > 0.5 else "#FFFFFF"
 
 def _build_theme_css() -> str:
     is_dark = st.session_state.ui_theme == "Dark"
-    preset_name = st.session_state.color_preset if st.session_state.color_preset in COLOR_PRESETS else "Medical Teal"
+    preset_name = st.session_state.color_preset if st.session_state.color_preset in COLOR_PRESETS else "Soft Academic"
     cfg = COLOR_PRESETS[preset_name]
 
     accent = cfg["accent"]
@@ -327,20 +381,31 @@ def _build_theme_css() -> str:
     sb_bg = cfg["sb_bg_dark"] if is_dark else cfg["sb_bg_light"]
     sb_active_bg = cfg["sb_active_dark"] if is_dark else cfg["sb_active_light"]
 
-    text = "#E6EFF6" if is_dark else "#1F3344"
-    heading = "#F2F8FC" if is_dark else "#12293E"
-    muted = "#9BB0C1" if is_dark else "#5E7385"
-    sb_text = "#E2ECF4" if is_dark else "#1B3142"
-    chip_fg = "#F9A8D4" if (is_dark and "Pink" in preset_name) else ("#7CE5DC" if is_dark else accent)
-
-    sb_border = _hex_to_rgba(accent, 0.28 if is_dark else 0.18)
-    line = _hex_to_rgba(accent, 0.26 if is_dark else 0.16)
-    header_bg = _hex_to_rgba(dash_bg, 0.92)
-    shadow = "0 10px 26px rgba(0,0,0,.26)" if is_dark else "0 10px 26px rgba(18,41,62,.06)"
-    chip_bg = _hex_to_rgba(accent, 0.22 if is_dark else 0.13)
-    accent_soft = _hex_to_rgba(accent, 0.16 if is_dark else 0.09)
-    user_msg_bg = _hex_to_rgba(accent, 0.16 if is_dark else 0.08)
+    text = "#E7ECF5" if is_dark else "#263247"
+    heading = "#F7F8FC" if is_dark else "#1F293B"
+    muted = "#B0BACB" if is_dark else "#566276"
+    sb_text = "#E7ECF5" if is_dark else "#2D394D"
+    alert_bg = "#252D3B" if is_dark else "#FFF7E6"
+    alert_text = "#F6EBD0" if is_dark else "#634500"
+    alert_border = "#78633B" if is_dark else "#E6C875"
+    input_bg = "#202A3A" if is_dark else "#FFFFFF"
+    placeholder = "#B0BACB" if is_dark else "#667287"
+    line = _hex_to_rgba(accent, 0.34 if is_dark else 0.20)
+    sb_border = _hex_to_rgba(accent, 0.34 if is_dark else 0.19)
+    accent_soft = _hex_to_rgba(accent, 0.22 if is_dark else 0.10)
+    chip_bg = _hex_to_rgba(accent, 0.24 if is_dark else 0.11)
+    user_msg_bg = _hex_to_rgba(accent, 0.20 if is_dark else 0.08)
+    shadow = "0 12px 30px rgba(0,0,0,.24)" if is_dark else "0 10px 28px rgba(39,52,78,.08)"
+    header_bg = _hex_to_rgba(dash_bg, 0.96)
     radius_px = int(st.session_state.radius_px)
+
+    hero_fg = _best_gradient_text(hero_start, hero_end)
+    hero_muted = _hex_to_rgba(hero_fg, 0.84)
+    brand_fg = hero_fg
+    button_fg = _best_text_color(accent)
+    accent_text = _contrast_safe_accent(accent, dash_surface, 4.5)
+    hero_shadow = shadow if _relative_luminance(hero_start) < 0.35 else "0 14px 32px rgba(39,52,78,.10)"
+    brand_shadow = shadow if _relative_luminance(hero_start) < 0.35 else "0 8px 20px rgba(39,52,78,.10)"
 
     font_heading = '"Plus Jakarta Sans", "Inter", "Segoe UI", system-ui, -apple-system, sans-serif'
     font_body = '"Inter", "Segoe UI", system-ui, -apple-system, sans-serif'
@@ -351,290 +416,349 @@ def _build_theme_css() -> str:
 
 :root {{
   --page:{dash_bg}; --surface:{dash_surface}; --text:{text}; --muted:{muted};
-  --line:{line}; --heading:{heading}; --accent:{accent}; --accent-soft:{accent_soft};
-  --chip-bg:{chip_bg}; --chip-fg:{chip_fg}; --user-msg:{user_msg_bg};
-  --sb-bg:{sb_bg}; --sb-text:{sb_text}; --sb-border:{sb_border}; --sb-active:{sb_active_bg};
-  --radius:{radius_px}px; --shadow:{shadow};
+  --line:{line}; --heading:{heading}; --accent:{accent}; --accent-text:{accent_text}; --accent-soft:{accent_soft};
+  --chip-bg:{chip_bg}; --user-msg:{user_msg_bg}; --sb-bg:{sb_bg};
+  --sb-text:{sb_text}; --sb-border:{sb_border}; --sb-active:{sb_active_bg};
+  --hero-start:{hero_start}; --hero-end:{hero_end}; --hero-fg:{hero_fg}; --hero-muted:{hero_muted};
+  --brand-fg:{brand_fg}; --button-fg:{button_fg};
+  --alert-bg:{alert_bg}; --alert-text:{alert_text}; --alert-border:{alert_border};
+  --input-bg:{input_bg}; --placeholder:{placeholder};
+  --radius:{radius_px}px; --shadow:{shadow}; --hero-shadow:{hero_shadow}; --brand-shadow:{brand_shadow};
   --font-heading:{font_heading}; --font-body:{font_body};
 }}
-.stApp {{
-  background:radial-gradient(circle at top right, var(--accent-soft), transparent 42%), var(--page);
-  color:var(--text);
-  font-family:var(--font-body);
-  font-size:15px;
-  line-height:1.65;
-  font-weight:400;
-  -webkit-font-smoothing:antialiased;
-}}
-.stApp .stMarkdown, .stApp p, .stApp li, .stApp label,
-.stApp button, .stApp input, .stApp textarea, .stApp table, .stApp th, .stApp td,
-[data-testid="stSidebar"] p, [data-testid="stSidebar"] label,
-[data-testid="stSidebar"] button, [data-testid="stSidebar"] input {{
-  font-family:var(--font-body);
-}}
-[data-testid="stHeader"] {{ background:{header_bg}; backdrop-filter:blur(8px); }}
 
+html, body, [class*="css"] {{ font-family:var(--font-body); color-scheme:{'dark' if is_dark else 'light'}; }}
+.stApp, [data-testid="stAppViewContainer"], [data-testid="stMain"] {{
+  background:
+    radial-gradient(circle at 92% 0%, var(--accent-soft), transparent 31%),
+    radial-gradient(circle at 0% 65%, rgba(178,205,244,.10), transparent 28%),
+    var(--page);
+  color:var(--text); font-family:var(--font-body); font-size:15px; line-height:1.65;
+  font-weight:400; -webkit-font-smoothing:antialiased;
+}}
+.stApp p, .stApp li, .stApp label, .stApp button, .stApp input, .stApp textarea,
+.stApp table, .stApp th, .stApp td, .stMarkdown {{ font-family:var(--font-body); }}
+.stApp [data-testid="stMarkdownContainer"], .stApp [data-testid="stMarkdownContainer"] p,
+.stApp [data-testid="stMarkdownContainer"] li, .stApp [data-testid="stMarkdownContainer"] span,
+.stApp [data-testid="stText"], .stApp .stMarkdown, .stApp .stText,
+.stApp [data-testid="stWidgetLabel"] p {{ color:var(--text); }}
+.stApp a {{ color:var(--accent-text); text-decoration-thickness:1px; text-underline-offset:2px; }}
+.stApp a:hover {{ color:var(--heading); }}
+.stApp strong, .stApp b {{ color:var(--heading); font-weight:750; }}
+.stApp small {{ color:var(--muted); }}
+[data-testid="stHeader"] {{ background:{header_bg}; backdrop-filter:blur(12px); }}
+[data-testid="stToolbar"] {{ right:1.2rem; }}
+
+/* Expanded academic workspace sidebar */
 [data-testid="stSidebar"] {{
-  background:linear-gradient(180deg, var(--sb-bg) 0%, var(--sb-bg) 78%, var(--accent-soft) 100%) !important;
-  border-right:1px solid var(--sb-border) !important;
+  min-width:300px !important; max-width:300px !important;
+  background:var(--sb-bg) !important; border-right:1px solid var(--sb-border) !important;
 }}
-[data-testid="stSidebar"] > div:first-child {{ padding:1.1rem 0.95rem 1.75rem; }}
-[data-testid="stSidebar"] p, [data-testid="stSidebar"] span, [data-testid="stSidebar"] label, [data-testid="stSidebar"] .stMarkdown {{
-  color:var(--sb-text) !important;
-}}
-[data-testid="stSidebar"] hr {{ border-color:var(--sb-border) !important; margin:0.85rem 0; }}
+[data-testid="stSidebar"] > div:first-child {{ padding:1.15rem .95rem 1.8rem; }}
+[data-testid="stSidebar"] p, [data-testid="stSidebar"] span,
+[data-testid="stSidebar"] label, [data-testid="stSidebar"] .stMarkdown,
+[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] * {{ color:var(--sb-text); }}
+[data-testid="stSidebar"] hr {{ border-color:var(--sb-border) !important; margin:.9rem 0; }}
+[data-testid="stSidebar"] [data-testid="stWidgetLabel"] p {{ color:var(--muted) !important; font-size:12px; font-weight:600; }}
 [data-testid="stSidebar"] .stTextInput input,
 [data-testid="stSidebar"] [data-baseweb="select"] > div {{
-  background:var(--surface) !important;
-  color:var(--sb-text) !important;
-  border:1px solid var(--sb-border) !important;
-  border-radius:var(--radius) !important;
+  background:var(--input-bg) !important; color:var(--sb-text) !important;
+  border:1px solid var(--sb-border) !important; border-radius:12px !important;
 }}
 [data-testid="stSidebar"] [data-testid="stExpander"] {{
-  background:var(--surface) !important;
-  border:1px solid var(--sb-border) !important;
-  border-radius:calc(var(--radius) + 2px) !important;
-  box-shadow:none;
-  overflow:visible;
+  background:var(--surface) !important; border:1px solid var(--sb-border) !important;
+  border-radius:14px !important; box-shadow:none; overflow:visible;
 }}
-[data-testid="stSidebar"] [data-testid="stExpanderDetails"] {{
-  padding:0.65rem 0.75rem 0.85rem !important;
-  overflow:visible !important;
+[data-testid="stExpander"] summary,
+[data-testid="stExpander"] summary:hover,
+[data-testid="stExpander"] [data-testid="stExpanderDetails"] {{
+  background:var(--surface) !important; color:var(--text) !important;
 }}
-[data-testid="stSidebar"] [data-testid="stIFrame"] {{
-  width:100% !important;
-  min-width:0 !important;
+[data-testid="stExpander"] summary *,
+[data-testid="stExpander"] summary svg,
+[data-testid="stSidebar"] [data-testid="stExpander"] summary,
+[data-testid="stSidebar"] [data-testid="stExpander"] summary * {{
+  color:var(--sb-text) !important; fill:var(--sb-text) !important;
 }}
-[data-testid="stSidebar"] [data-testid="stIFrame"] > iframe {{
-  width:100% !important;
-  max-width:100% !important;
-  display:block;
+[data-testid="stSidebar"] [data-testid="stExpander"] summary {{
+  background:var(--surface) !important; border-radius:13px 13px 0 0;
 }}
-[data-testid="stSidebar"] [data-baseweb="radio"] > div {{ gap:6px; }}
+[data-testid="stSidebar"] [data-testid="stExpanderDetails"] {{ padding:.7rem .8rem .9rem !important; }}
+[data-testid="stSidebar"] [data-baseweb="radio"] > div {{ gap:7px; }}
 [data-testid="stSidebar"] [data-baseweb="radio"] label {{
-  border:1px solid transparent;
-  border-radius:calc(var(--radius) * 0.85);
-  padding:9px 12px !important;
-  transition:all .16s ease;
-  background:transparent;
+  border:1px solid transparent; border-radius:12px; padding:10px 12px !important;
+  transition:all .16s ease; background:transparent; min-height:42px;
 }}
 [data-testid="stSidebar"] [data-baseweb="radio"] label:hover {{
-  border-color:var(--sb-border);
-  background:var(--accent-soft);
-  transform:translateX(2px);
+  border-color:var(--sb-border); background:var(--accent-soft); transform:translateX(2px);
 }}
 [data-testid="stSidebar"] [data-baseweb="radio"] label:has(input:checked) {{
-  background:var(--sb-active) !important;
-  border-color:var(--accent) !important;
-  box-shadow:inset 3px 0 0 var(--accent);
-  font-weight:600;
+  background:var(--sb-active) !important; border-color:var(--sb-border) !important;
+  box-shadow:inset 3px 0 0 var(--accent); font-weight:700;
 }}
-
 .sb-brand-card {{
-  background:linear-gradient(135deg, {hero_start} 0%, {hero_end} 55%, {accent} 100%);
-  border-radius:calc(var(--radius) + 4px);
-  padding:15px 16px;
-  color:#FFFFFF !important;
-  box-shadow:0 10px 22px rgba(18,41,62,.18);
-  margin-bottom:12px;
-  border:1px solid rgba(255,255,255,.14);
+  background:linear-gradient(135deg,var(--hero-start) 0%,var(--hero-end) 100%);
+  border:1px solid var(--sb-border); border-radius:18px; padding:16px;
+  color:var(--brand-fg) !important; box-shadow:var(--brand-shadow); margin-bottom:18px;
 }}
 .sb-brand-row {{ display:flex; align-items:center; gap:12px; }}
 .sb-brand-icon {{
-  width:42px; height:42px; border-radius:12px; flex-shrink:0;
-  background:rgba(255,255,255,.18);
-  border:1px solid rgba(255,255,255,.22);
-  display:flex; align-items:center; justify-content:center; font-size:21px;
+  width:44px; height:44px; border-radius:14px; flex-shrink:0;
+  background:rgba(255,255,255,.58); border:1px solid rgba(255,255,255,.70);
+  display:flex; align-items:center; justify-content:center; font-size:22px;
 }}
-.sb-brand-title {{ font-family:var(--font-heading); font-size:16px; font-weight:700; color:#FFFFFF !important; line-height:1.15; letter-spacing:-.02em; }}
-.sb-brand-sub {{ font-size:12px; font-weight:400; color:rgba(255,255,255,.88) !important; margin-top:2px; }}
-.sb-pills {{ display:flex; gap:6px; flex-wrap:wrap; margin-top:11px; }}
-.sb-pill {{
-  font-size:10.5px; font-weight:600; letter-spacing:.04em;
-  padding:3px 9px; border-radius:999px;
-  background:rgba(255,255,255,.20); color:#FFFFFF !important;
-}}
+.sb-brand-title {{ font-family:var(--font-heading); font-size:16px; font-weight:800; color:var(--brand-fg) !important; line-height:1.2; letter-spacing:-.02em; }}
+.sb-brand-sub {{ font-size:11.5px; font-weight:500; color:var(--brand-fg) !important; opacity:.78; margin-top:3px; }}
+.sb-pills {{ display:flex; gap:6px; flex-wrap:wrap; margin-top:12px; }}
+.sb-pill {{ font-size:10px; font-weight:700; letter-spacing:.04em; padding:4px 9px; border-radius:999px; background:rgba(255,255,255,.48); color:var(--brand-fg) !important; }}
 .sb-section-label {{
-  font-family:var(--font-heading);
-  font-size:11px; font-weight:700; letter-spacing:.09em;
-  text-transform:uppercase; color:var(--muted) !important; margin:4px 0 7px;
+  font-family:var(--font-heading); font-size:10.5px; font-weight:800;
+  letter-spacing:.10em; text-transform:uppercase; color:var(--muted) !important; margin:5px 0 8px;
 }}
 .sb-active-box {{
-  background:var(--sb-active);
-  border:1px solid var(--sb-border);
-  border-left:3px solid var(--accent);
-  border-radius:var(--radius);
-  padding:10px 12px;
-  margin:8px 0 10px;
-  font-size:13px;
-  line-height:1.5;
-  color:var(--sb-text) !important;
+  background:var(--sb-active); border:1px solid var(--sb-border); border-left:3px solid var(--accent);
+  border-radius:12px; padding:10px 12px; margin:8px 0 10px; font-size:13px; line-height:1.5; color:var(--sb-text) !important;
 }}
 .sb-swatches {{ display:flex; gap:7px; align-items:center; margin:8px 0 10px; }}
-.sb-swatch {{
-  width:26px; height:26px; border-radius:8px;
-  border:1px solid var(--sb-border);
-  display:inline-flex; align-items:center; justify-content:center;
-  font-size:11px; font-weight:600;
-}}
+.sb-swatch {{ width:26px; height:26px; border-radius:9px; border:1px solid var(--sb-border); display:inline-flex; align-items:center; justify-content:center; }}
 
-.block-container {{ max-width:1420px; padding-top:1.75rem; padding-bottom:3rem; }}
-h1,h2,h3,h4 {{ color:var(--heading) !important; letter-spacing:-.02em; font-family:var(--font-heading); font-weight:700; }}
+/* Main workspace */
+.block-container {{ max-width:1480px; padding-top:1.5rem; padding-bottom:3.5rem; }}
+h1,h2,h3,h4 {{ color:var(--heading) !important; letter-spacing:-.025em; font-family:var(--font-heading); font-weight:750; }}
+h1 {{ font-size:2rem !important; }}
+h2 {{ font-size:1.45rem !important; }}
+h3 {{ font-size:1.15rem !important; }}
 p,li,label,.stMarkdown {{ color:var(--text); font-weight:400; }}
+.stApp h1, .stApp h2, .stApp h3, .stApp h4, .stApp h5, .stApp h6 {{ color:var(--heading) !important; }}
+.stApp [data-testid="stCaptionContainer"], .stApp .stCaption {{ color:var(--muted) !important; }}
+[data-testid="stCaptionContainer"] {{ color:var(--muted); font-size:12.5px; }}
+hr {{ border-color:var(--line) !important; }}
 
-[data-testid="stMetric"] {{
-  background:var(--surface);
-  border:1px solid var(--line);
-  border-top:3px solid var(--accent);
-  border-radius:calc(var(--radius) + 4px);
-  padding:16px 18px;
-  box-shadow:var(--shadow);
-}}
-[data-testid="stMetricLabel"] {{ font-family:var(--font-heading); color:var(--muted) !important; font-size:12px; font-weight:600; text-transform:uppercase; letter-spacing:.05em; }}
-[data-testid="stMetricValue"] {{ font-family:var(--font-heading); color:var(--heading) !important; font-weight:700; font-variant-numeric:tabular-nums; }}
-
-.stButton > button, .stFormSubmitButton > button {{
-  border-radius:var(--radius);
-  border:1px solid var(--line);
-  font-weight:500;
-  min-height:2.7rem;
-  background:var(--surface);
-  color:var(--text);
-  transition:all .15s ease;
-}}
-.stButton > button[kind="primary"], .stFormSubmitButton > button[kind="primary"] {{
-  background:linear-gradient(135deg, {hero_end} 0%, {accent} 100%);
-  border-color:var(--accent);
-  color:#FFFFFF;
-  font-weight:600;
-  box-shadow:0 6px 16px var(--chip-bg);
-}}
-.stButton > button:hover {{ border-color:var(--accent); color:var(--accent); }}
-.stButton > button[kind="primary"]:hover {{ color:#FFFFFF; filter:brightness(1.05); }}
-
-.stTabs [data-baseweb="tab-list"] {{ gap:8px; border-bottom:1px solid var(--line); margin-bottom:12px; }}
-.stTabs [data-baseweb="tab"] {{
-  border-radius:var(--radius) var(--radius) 0 0;
-  padding:10px 18px;
-  color:var(--muted);
-  background:transparent;
-  font-weight:500;
-}}
-.stTabs [aria-selected="true"] {{
-  color:var(--accent) !important;
-  background:var(--accent-soft) !important;
-  font-weight:600;
-}}
-
-[data-testid="stExpander"] {{
-  border:1px solid var(--line);
-  border-radius:var(--radius);
-  background:var(--surface);
-}}
-[data-testid="stChatMessage"] {{
-  border:1px solid var(--line);
-  border-radius:calc(var(--radius) + 2px);
-  padding:14px 16px;
-  margin-bottom:8px;
-  box-shadow:var(--shadow);
-  font-size:14.5px;
-  line-height:1.65;
-}}
-[data-testid="stChatMessage"]:has([data-testid="chatAvatarIcon-user"]) {{
-  background:var(--user-msg);
-  border-left:3px solid var(--accent);
-}}
-[data-testid="stChatMessage"]:has([data-testid="chatAvatarIcon-assistant"]) {{
-  background:var(--surface);
-}}
-[data-testid="stChatInput"] {{ border-color:var(--line); border-radius:var(--radius); }}
-[data-testid="stTextArea"] textarea, [data-testid="stTextInput"] input {{
-  border-radius:var(--radius);
-  background:var(--surface);
-  color:var(--text);
-  border-color:var(--line);
-  font-size:14.5px;
-}}
-[data-testid="stCaptionContainer"] {{ color:var(--muted); font-size:13px; }}
-hr {{ border-color:var(--line); }}
-
+/* Page hero */
 .osce-hero {{
-  background:linear-gradient(115deg, {hero_start} 0%, {hero_end} 58%, {accent} 100%);
-  padding:26px 30px;
-  border-radius:calc(var(--radius) + 6px);
-  color:#FFFFFF;
-  margin:0 0 22px;
-  box-shadow:0 14px 30px rgba(18,41,62,.16);
-  border:1px solid rgba(255,255,255,.12);
+  background:linear-gradient(115deg,var(--hero-start) 0%,var(--hero-end) 100%);
+  padding:25px 29px; border-radius:22px; color:var(--hero-fg); margin:0 0 22px;
+  box-shadow:var(--hero-shadow); border:1px solid var(--line); position:relative; overflow:hidden;
 }}
-.osce-hero h1 {{ font-family:var(--font-heading); color:#FFFFFF !important; font-size:28px; margin:0 0 7px; font-weight:700; }}
-.osce-hero p {{ font-family:var(--font-body); color:rgba(255,255,255,.92) !important; margin:0; font-size:14.5px; font-weight:400; max-width:74ch; }}
-.osce-eyebrow {{ font-family:var(--font-heading); text-transform:uppercase; letter-spacing:.12em; font-size:11px; font-weight:600; color:rgba(255,255,255,.84) !important; margin-bottom:8px; }}
+.osce-hero:after {{
+  content:""; position:absolute; width:210px; height:210px; border-radius:50%;
+  right:-68px; top:-95px; background:rgba(255,255,255,.22); pointer-events:none;
+}}
+.stApp .osce-hero h1 {{ font-family:var(--font-heading); color:var(--hero-fg) !important; font-size:27px !important; margin:4px 0 5px; font-weight:800; }}
+.stApp .osce-hero p {{ font-family:var(--font-body); color:var(--hero-muted) !important; margin:0; font-size:14px; max-width:78ch; }}
+.stApp .osce-hero .osce-eyebrow {{ font-family:var(--font-heading); text-transform:uppercase; letter-spacing:.13em; font-size:10px; font-weight:800; color:var(--hero-muted) !important; }}
+
+/* Reusable content surfaces */
 .osce-panel {{
-  background:var(--surface);
-  border:1px solid var(--line);
-  border-radius:calc(var(--radius) + 4px);
-  padding:20px 22px;
-  box-shadow:var(--shadow);
-  margin-bottom:16px;
+  background:var(--surface); border:1px solid var(--line); border-radius:18px;
+  padding:20px 22px; box-shadow:var(--shadow); margin-bottom:16px;
 }}
-.osce-kicker {{ font-family:var(--font-heading); color:var(--muted) !important; font-size:11.5px; font-weight:700; text-transform:uppercase; letter-spacing:.08em; margin-bottom:8px; }}
+.osce-kicker {{ font-family:var(--font-heading); color:var(--muted) !important; font-size:10.5px; font-weight:800; text-transform:uppercase; letter-spacing:.10em; margin-bottom:8px; }}
 .osce-chip {{
-  display:inline-block;
-  padding:5px 11px;
-  border-radius:999px;
-  background:var(--chip-bg);
-  color:var(--chip-fg) !important;
-  font-size:12px;
-  font-weight:600;
-  margin:2px 6px 6px 0;
-  border:1px solid var(--line);
+  display:inline-flex; align-items:center; padding:5px 11px; border-radius:999px;
+  background:var(--chip-bg); color:var(--accent-text) !important; font-size:11.5px; font-weight:700;
+  margin:2px 6px 6px 0; border:1px solid var(--line);
 }}
 .osce-tip-card {{
-  background:var(--surface);
-  border:1px solid var(--line);
-  border-left:4px solid var(--accent);
-  border-radius:var(--radius);
-  padding:16px 18px;
-  box-shadow:var(--shadow);
-  margin-bottom:12px;
-  display:flex;
-  gap:14px;
-  align-items:flex-start;
-  line-height:1.65;
+  background:var(--surface); border:1px solid var(--line); border-left:4px solid var(--accent);
+  border-radius:16px; padding:16px 18px; box-shadow:var(--shadow); margin-bottom:12px;
+  display:flex; gap:14px; align-items:flex-start; line-height:1.7;
 }}
 .osce-tip-num {{
-  font-family:var(--font-heading);
-  background:var(--chip-bg);
-  color:var(--chip-fg) !important;
-  font-weight:700;
-  font-size:13px;
-  padding:6px 10px;
-  border-radius:calc(var(--radius) * 0.75);
-  flex-shrink:0;
+  font-family:var(--font-heading); background:var(--chip-bg); color:var(--accent-text) !important;
+  font-weight:800; font-size:12px; padding:7px 10px; border-radius:11px; flex-shrink:0;
   font-variant-numeric:tabular-nums;
 }}
 .osce-case-card {{
-  background:var(--surface);
-  border:1px solid var(--line);
-  border-left:4px solid var(--accent);
-  border-radius:calc(var(--radius) + 3px);
-  padding:18px 22px;
-  box-shadow:var(--shadow);
-  margin:12px 0 16px;
-  line-height:1.65;
+  background:linear-gradient(135deg,var(--surface),var(--accent-soft)); border:1px solid var(--line);
+  border-left:4px solid var(--accent); border-radius:18px; padding:19px 22px;
+  box-shadow:var(--shadow); margin:12px 0 18px; line-height:1.7;
 }}
-@media (max-width: 760px) {{
-  .block-container {{ padding:1rem; }}
-  .osce-hero {{ padding:20px; }}
-  .osce-hero h1 {{ font-size:22px; }}
+.quick-card {{
+  background:var(--surface); border:1px solid var(--line); border-radius:16px;
+  padding:16px 17px 12px; min-height:134px; box-shadow:var(--shadow); margin-bottom:8px;
+}}
+.quick-card-icon {{
+  width:36px; height:36px; display:flex; align-items:center; justify-content:center;
+  border-radius:11px; background:var(--accent-soft); color:var(--accent-text); font-size:18px; margin-bottom:10px;
+}}
+.quick-card-title {{ font-family:var(--font-heading); color:var(--heading); font-size:13px; font-weight:800; margin-bottom:3px; }}
+.quick-card-copy {{ color:var(--muted); font-size:11.5px; line-height:1.5; }}
+
+/* Metrics and controls */
+[data-testid="stMetric"] {{
+  background:var(--surface); border:1px solid var(--line); border-radius:16px;
+  padding:15px 17px; box-shadow:var(--shadow);
+}}
+[data-testid="stMetricLabel"] {{ font-family:var(--font-heading); color:var(--muted) !important; font-size:10.5px; font-weight:800; text-transform:uppercase; letter-spacing:.06em; }}
+[data-testid="stMetricValue"] {{ font-family:var(--font-heading); color:var(--heading) !important; font-weight:800; font-variant-numeric:tabular-nums; }}
+.stButton > button, .stFormSubmitButton > button, [data-testid="stLinkButton"] a {{
+  border-radius:12px; border:1px solid var(--line); font-weight:650; min-height:2.65rem;
+  background:var(--surface); color:var(--text); transition:all .16s ease; box-shadow:none;
+}}
+.stButton > button[kind="primary"], .stFormSubmitButton > button[kind="primary"] {{
+  background:var(--accent); border-color:var(--accent);
+  color:var(--button-fg); font-weight:750; box-shadow:0 6px 15px var(--accent-soft);
+}}
+.stButton > button:hover, [data-testid="stLinkButton"] a:hover {{ border-color:var(--accent); color:var(--accent-text); transform:translateY(-1px); }}
+.stButton > button[kind="primary"]:hover, .stFormSubmitButton > button[kind="primary"]:hover {{ color:var(--button-fg); filter:brightness(1.08); }}
+.stTextInput input, .stTextArea textarea, .stNumberInput input, .stDateInput input,
+[data-baseweb="select"] > div {{ border-radius:12px !important; background:var(--surface) !important; color:var(--text) !important; border-color:var(--line) !important; }}
+.stTextInput input:focus, .stTextArea textarea:focus {{ box-shadow:0 0 0 2px var(--accent-soft) !important; border-color:var(--accent) !important; }}
+[data-testid="stForm"] {{ background:var(--surface); border:1px solid var(--line); border-radius:18px; padding:18px; box-shadow:var(--shadow); }}
+
+/* High-contrast controls for both Streamlit and BaseWeb widgets */
+.stApp input, .stApp textarea, .stApp select,
+.stApp [data-baseweb="input"] input, .stApp [data-baseweb="textarea"] textarea,
+.stApp [data-baseweb="select"] > div, .stApp [data-baseweb="select"] span,
+.stApp [data-testid="stNumberInput"] input, .stApp [data-testid="stDateInput"] input {{
+  background-color:var(--input-bg) !important; color:var(--text) !important;
+  -webkit-text-fill-color:var(--text) !important; border-color:var(--line) !important;
+}}
+.stApp input::placeholder, .stApp textarea::placeholder,
+.stApp [data-baseweb="input"] input::placeholder,
+.stApp [data-baseweb="textarea"] textarea::placeholder {{
+  color:var(--placeholder) !important; -webkit-text-fill-color:var(--placeholder) !important; opacity:1 !important;
+}}
+.stApp [data-testid="stCheckbox"] label, .stApp [data-testid="stRadio"] label,
+.stApp [data-testid="stToggle"] label, .stApp [data-testid="stWidgetLabel"] p {{ color:var(--text) !important; }}
+.stApp [data-baseweb="popover"], .stApp [role="listbox"],
+.stApp [data-baseweb="menu"] {{ background:var(--surface) !important; color:var(--text) !important; }}
+.stApp [role="option"], .stApp [role="listbox"] *, .stApp [data-baseweb="menu"] * {{ color:var(--text) !important; }}
+.stApp [role="option"]:hover {{ background:var(--accent-soft) !important; }}
+.stApp [data-testid="stExpander"] summary, .stApp [data-testid="stExpander"] summary * {{ color:var(--text) !important; }}
+.stApp [data-testid="stAlert"] {{
+  background:var(--alert-bg) !important; border:1px solid var(--alert-border) !important;
+  color:var(--alert-text) !important; border-radius:14px !important;
+}}
+.stApp [data-testid="stAlert"] *, .stApp [data-testid="stAlert"] [data-testid="stMarkdownContainer"] *,
+.stApp [data-testid="stAlert"] p, .stApp [data-testid="stAlert"] span,
+.stApp [data-testid="stAlert"] strong, .stApp [data-testid="stAlert"] em {{
+  color:var(--alert-text) !important; -webkit-text-fill-color:var(--alert-text) !important;
+}}
+.stApp [data-testid="stAlert"] svg {{ color:var(--alert-text) !important; }}
+.stApp [data-testid="stChatMessage"] *, .stApp [data-testid="stChatInput"] * {{ color:var(--text); }}
+.stApp [data-testid="stFileUploader"] *, .stApp [data-testid="stDataFrame"] {{ color:var(--text); }}
+.stApp [data-testid="stTable"] th, .stApp [data-testid="stTable"] td {{ color:var(--text) !important; }}
+.stApp code {{ color:{'#F1D6A7' if is_dark else '#37415B'}; }}
+.stApp pre {{ background:{'#151C2D' if is_dark else '#EEF1F8'} !important; border:1px solid var(--line); border-radius:12px; }}
+.stApp pre code {{ color:{'#E4E9F4' if is_dark else '#26324C'} !important; }}
+
+/* Tabs, expanders, chat and feedback */
+.stTabs [data-baseweb="tab-list"] {{ gap:7px; border-bottom:1px solid var(--line); margin-bottom:13px; }}
+.stTabs [data-baseweb="tab"] {{ border-radius:11px 11px 0 0; padding:10px 15px; color:var(--muted); background:transparent; font-weight:650; }}
+.stTabs [aria-selected="true"] {{ color:var(--accent-text) !important; background:var(--accent-soft) !important; font-weight:800; }}
+[data-testid="stExpander"] {{ border:1px solid var(--line); border-radius:14px; background:var(--surface); box-shadow:none; }}
+[data-testid="stChatMessage"] {{
+  border:1px solid var(--line); border-radius:16px; padding:14px 16px;
+  margin-bottom:9px; box-shadow:var(--shadow); font-size:14.5px; line-height:1.7;
+}}
+[data-testid="stChatMessage"]:has([data-testid="chatAvatarIcon-user"]) {{ background:var(--user-msg); border-left:3px solid var(--accent); }}
+[data-testid="stChatMessage"]:has([data-testid="chatAvatarIcon-assistant"]) {{ background:var(--surface); }}
+[data-testid="stChatInput"] {{ border-color:var(--line); border-radius:14px; background:var(--surface); }}
+[data-testid="stAlert"] {{ border-radius:14px; border:1px solid var(--line); }}
+[data-testid="stFileUploader"] section {{ background:var(--surface); border:1px dashed var(--sb-border); border-radius:14px; }}
+[data-testid="stDataFrame"] {{ border:1px solid var(--line); border-radius:14px; overflow:hidden; }}
+.stProgress > div > div > div {{ background:var(--accent) !important; }}
+
+@media (max-width: 900px) {{
+  .block-container {{ padding:1rem 1rem 2.5rem; }}
+  .osce-hero {{ padding:20px 21px; }}
+  .osce-hero h1 {{ font-size:23px !important; }}
+  .osce-panel {{ padding:16px; }}
+}}
+@media (max-width: 640px) {{
+  [data-testid="stSidebar"] {{ min-width:0 !important; max-width:100% !important; }}
+  .block-container {{ padding:.85rem .8rem 2rem; }}
+  .osce-hero {{ border-radius:16px; padding:18px; }}
+  .osce-hero h1 {{ font-size:21px !important; }}
+  .quick-card {{ min-height:120px; }}
+}}
+/* Hero text must always use the contrast-safe foreground for the active preset. */
+.osce-hero h1, .osce-hero h2, .osce-hero h3, .osce-hero strong {{
+  color:var(--hero-fg) !important; -webkit-text-fill-color:var(--hero-fg) !important;
+}}
+.osce-hero p, .osce-hero span, .osce-hero .osce-eyebrow {{
+  color:var(--hero-muted) !important; -webkit-text-fill-color:var(--hero-muted) !important;
 }}
 </style>
 """
 
-
 st.markdown(_build_theme_css(), unsafe_allow_html=True)
 
+# Atmospheric workspace layer: theme-aware surfaces, readable light mode, and restrained motion.
+st.markdown("""
+<style>
+:root { --opera-sidebar-panel:var(--surface); --opera-sidebar-hover:var(--accent-soft); --opera-lavender:var(--accent); }
+.stApp, [data-testid="stAppViewContainer"], [data-testid="stMain"] { color:var(--text); }
+.block-container { max-width:1480px; padding:1.45rem 2.1rem 3.2rem; }
+html, body, [class*="css"] { font-family:Inter,"Segoe UI",sans-serif !important; }
+h1,h2,h3,h4 { color:var(--heading) !important; font-family:Inter,"Segoe UI",sans-serif !important; letter-spacing:-.035em; }
+h1 { font-size:1.85rem !important; font-weight:780; } h2 { font-size:1.32rem !important; font-weight:720; } h3 { font-size:1.06rem !important; font-weight:720; }
+/* Sidebar follows the selected theme instead of remaining dark in Light mode. */
+[data-testid="stSidebar"] { min-width:270px !important; max-width:270px !important; background:var(--sb-bg) !important; border-right:1px solid var(--sb-border) !important; transition:background .3s ease,color .3s ease; }
+[data-testid="stSidebar"] > div:first-child { padding:1rem .9rem 1.6rem; }
+[data-testid="stSidebar"] p,[data-testid="stSidebar"] span,[data-testid="stSidebar"] label,[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] * { color:var(--sb-text); }
+[data-testid="stSidebar"] hr { border-color:var(--sb-border) !important; margin:.9rem 0; }
+[data-testid="stSidebar"] [data-testid="stWidgetLabel"] p,.sb-section-label { color:var(--muted) !important; font-size:10px !important; font-weight:780; letter-spacing:.12em; text-transform:uppercase; }
+.sb-brand-card { background:var(--surface) !important; border:1px solid var(--sb-border) !important; border-radius:13px !important; padding:14px !important; box-shadow:var(--shadow) !important; margin-bottom:17px; }
+.sb-brand-icon { background:var(--accent-soft) !important; border:1px solid var(--sb-border) !important; border-radius:10px !important; }
+.sb-brand-title { color:var(--heading) !important; font-size:15px !important; font-weight:780 !important; }
+.sb-brand-sub { color:var(--muted) !important; }
+.sb-pill { background:var(--accent-soft) !important; color:var(--accent-text) !important; border:1px solid var(--sb-border); font-size:9px !important; }
+[data-testid="stSidebar"] [data-baseweb="radio"] > div { gap:5px; }
+[data-testid="stSidebar"] [data-baseweb="radio"] label { min-height:39px; padding:8px 10px !important; border:1px solid transparent !important; border-radius:9px !important; background:transparent !important; transition:background .2s ease,transform .2s ease,border-color .2s ease; }
+[data-testid="stSidebar"] [data-baseweb="radio"] label:hover { background:var(--opera-sidebar-hover) !important; transform:translateX(2px); }
+[data-testid="stSidebar"] [data-baseweb="radio"] label:has(input:checked) { background:var(--sb-active) !important; border-color:var(--sb-border) !important; box-shadow:inset 3px 0 var(--accent) !important; }
+[data-testid="stSidebar"] [data-testid="stExpander"] { background:var(--surface) !important; border:1px solid var(--sb-border) !important; border-radius:10px !important; box-shadow:none !important; }
+[data-testid="stSidebar"] [data-testid="stExpander"] summary,[data-testid="stSidebar"] [data-testid="stExpander"] summary * { color:var(--sb-text) !important; }
+[data-testid="stSidebar"] input,[data-testid="stSidebar"] [data-baseweb="select"] > div { background:var(--input-bg) !important; color:var(--sb-text) !important; border-color:var(--sb-border) !important; border-radius:9px !important; }
+[data-testid="stSidebar"] [data-testid="stAlert"] * { color:var(--alert-text) !important; }
+/* Hero retains its own image, while every page gets the active topic atmosphere behind it. */
+.osce-hero { position:relative; isolation:isolate; min-height:210px; display:flex; align-items:flex-end; background:transparent !important; border:1px solid var(--line) !important; border-radius:17px !important; box-shadow:var(--shadow) !important; padding:27px 30px !important; margin:0 0 23px !important; overflow:hidden !important; animation:hero-enter .65s cubic-bezier(.2,.7,.2,1) both; }
+.osce-hero:after { content:"" !important; display:block !important; position:absolute; z-index:-1; inset:0; background:linear-gradient(90deg,rgba(9,8,22,.80),rgba(12,10,27,.50) 58%,rgba(12,10,27,.18)); pointer-events:none; }
+.osce-hero h1 { color:#fff !important; -webkit-text-fill-color:#fff !important; font-size:29px !important; font-weight:780 !important; margin:5px 0 4px !important; }
+.osce-hero p { color:rgba(255,255,255,.88) !important; -webkit-text-fill-color:rgba(255,255,255,.88) !important; font-size:13px !important; }
+.osce-hero .osce-eyebrow { color:#DCCBFF !important; -webkit-text-fill-color:#DCCBFF !important; font-size:9px !important; font-weight:800; letter-spacing:.15em; }
+.osce-panel,.quick-card,.osce-case-card,.osce-tip-card,[data-testid="stMetric"],[data-testid="stForm"] { background:var(--surface) !important; color:var(--text) !important; border:1px solid var(--line) !important; border-radius:13px !important; box-shadow:var(--shadow) !important; transition:transform .22s ease,box-shadow .22s ease,border-color .22s ease; }
+.osce-panel { padding:18px 20px !important; }
+.quick-card { min-height:126px; padding:15px 16px !important; }
+.quick-card:hover,.osce-case-card:hover,.osce-tip-card:hover { border-color:var(--accent) !important; transform:translateY(-3px); box-shadow:0 14px 28px rgba(20,20,40,.12) !important; }
+.quick-card-icon { width:34px; height:34px; border-radius:9px !important; background:var(--accent-soft) !important; }
+.quick-card-title { color:var(--heading) !important; font-size:13px; font-weight:750; }
+.quick-card-copy { color:var(--muted) !important; }
+.osce-case-card { background:var(--surface) !important; border-left:3px solid var(--accent) !important; padding:16px 18px !important; }
+.osce-tip-card { border-left:3px solid var(--accent) !important; padding:13px 16px !important; margin-bottom:9px !important; }
+.osce-chip { background:var(--accent-soft) !important; color:var(--accent-text) !important; border:0 !important; border-radius:6px !important; }
+[data-testid="stMetric"] { padding:14px 16px !important; border-radius:12px !important; }
+[data-testid="stMetricLabel"] { color:var(--muted) !important; font-size:10px !important; font-weight:750; }
+[data-testid="stMetricValue"] { color:var(--heading) !important; font-size:25px !important; font-weight:780; }
+.stButton > button,.stFormSubmitButton > button,[data-testid="stLinkButton"] a { border-radius:9px !important; min-height:2.45rem; font-weight:680; box-shadow:none !important; transition:transform .18s ease,box-shadow .18s ease,background .18s ease; }
+.stButton > button:hover,.stFormSubmitButton > button:hover { border-color:var(--accent) !important; transform:translateY(-1px); box-shadow:0 7px 16px rgba(30,30,60,.10) !important; }
+.stButton > button[kind="primary"],.stFormSubmitButton > button[kind="primary"] { background:var(--accent) !important; color:var(--button-fg) !important; border-color:var(--accent) !important; }
+.stTabs [data-baseweb="tab-list"] { background:var(--surface); border:1px solid var(--line); border-radius:10px; padding:4px; gap:4px; }
+.stTabs [data-baseweb="tab"] { border-radius:7px !important; padding:9px 13px !important; color:var(--muted) !important; background:transparent !important; font-size:12px; font-weight:680; transition:background .2s ease,color .2s ease; }
+.stTabs [aria-selected="true"] { background:var(--accent-soft) !important; color:var(--accent-text) !important; }
+.stTextInput input,.stTextArea textarea,.stNumberInput input,.stDateInput input,[data-baseweb="select"] > div { background:var(--input-bg) !important; color:var(--text) !important; border:1px solid var(--line) !important; border-radius:9px !important; }
+.stTextInput input:focus,.stTextArea textarea:focus { border-color:var(--accent) !important; box-shadow:0 0 0 3px var(--accent-soft) !important; }
+.stApp input::placeholder,.stApp textarea::placeholder { color:var(--placeholder) !important; opacity:1 !important; }
+[data-testid="stExpander"] { background:var(--surface) !important; border:1px solid var(--line) !important; border-radius:10px !important; box-shadow:var(--shadow) !important; }
+[data-testid="stExpander"] summary,[data-testid="stExpander"] summary * { color:var(--text) !important; }
+[data-testid="stAlert"] { border-radius:10px !important; }
+[data-testid="stChatMessage"] { background:var(--surface) !important; color:var(--text) !important; border:1px solid var(--line) !important; border-radius:11px !important; box-shadow:var(--shadow) !important; padding:13px 15px !important; }
+[data-testid="stChatMessage"]:has([data-testid="chatAvatarIcon-user"]) { background:var(--accent-soft) !important; border-left:3px solid var(--accent) !important; }
+[data-testid="stChatInput"] { background:var(--surface) !important; border:1px solid var(--line) !important; border-radius:10px !important; }
+[data-testid="stDataFrame"],[data-testid="stFileUploader"] section { border:1px solid var(--line) !important; border-radius:10px !important; }
+[data-testid="stFileUploader"] section { background:var(--surface) !important; }
+/* Gentle page entrance and ambient motion; respects reduced-motion settings. */
+[data-testid="stMainBlockContainer"] { animation:workspace-enter .55s ease-out both; }
+@keyframes workspace-enter { from { opacity:0; transform:translateY(8px); } to { opacity:1; transform:translateY(0); } }
+@keyframes hero-enter { from { opacity:0; transform:translateY(10px) scale(.995); } to { opacity:1; transform:translateY(0) scale(1); } }
+@media (prefers-reduced-motion:reduce) { *,*::before,*::after { animation:none !important; transition:none !important; scroll-behavior:auto !important; } }
+@media(max-width:900px) { .block-container { padding:1rem 1rem 2.5rem; } }
+@media(max-width:640px) { .block-container { padding:.8rem .75rem 2rem; } .osce-hero { min-height:180px; padding:20px !important; } .osce-hero h1 { font-size:23px !important; } }
+</style>
+""", unsafe_allow_html=True)
 
 def _trim_riwayat(riwayat: list[dict], max_pesan: int = 12, max_karakter: int = 4000) -> list[dict]:
     potong = list(riwayat[-max_pesan:])
@@ -643,7 +767,6 @@ def _trim_riwayat(riwayat: list[dict], max_pesan: int = 12, max_karakter: int = 
         dibuang = potong.pop(0)
         total -= len(dibuang.get("content", ""))
     return potong
-
 
 def panggil_llm(
     system_instruction: str,
@@ -711,7 +834,6 @@ def panggil_llm(
         raise gemini_error
     raise RuntimeError("Tambahkan GEMINI_API_KEY atau GROQ_API_KEY pada file .env atau Streamlit Secrets.")
 
-
 medical_rag_db = NeonMedicalRag(DATABASE_URL)
 medical_rag_retriever = NeonMedicalRetriever(medical_rag_db) if DATABASE_URL else None
 
@@ -722,7 +844,6 @@ rag_pipeline = RagOscePipeline(
     top_k=4,
     similarity_threshold=0.0,
 )
-
 
 def _parse_json_aman(teks: str, fallback: dict) -> dict:
     bersih = (teks or "").strip()
@@ -744,7 +865,6 @@ def _parse_json_aman(teks: str, fallback: dict) -> dict:
             except Exception:
                 pass
         return fallback
-
 
 def cek_relevansi_medis(tema: str) -> dict:
     tema_bersih = (tema or "").strip()
@@ -795,7 +915,6 @@ def cek_relevansi_medis(tema: str) -> dict:
 
     st.session_state.non_medis_cache[cache_key] = hasil
     return hasil
-
 
 def buat_brief_tema(tema: str) -> dict:
     tema_bersih = (tema or "").strip()
@@ -913,7 +1032,6 @@ Keluarkan HANYA JSON valid (tanpa markdown fence) dengan struktur persis berikut
     except Exception:
         return fallback
 
-
 def _sinkronkan_tema(tema_bersih: str) -> None:
     if not tema_bersih:
         st.session_state.brief_data = None
@@ -934,7 +1052,6 @@ def _sinkronkan_tema(tema_bersih: str) -> None:
             st.session_state.brief_cache[tema_bersih] = data
             st.session_state.brief_data = data
             st.session_state.brief_tema = tema_bersih
-
 
 def generate_skenario_random(materi_referensi: str, fokus_blok: str, seed_nonce: int) -> dict:
     gaya_komunikasi = random.choice([
@@ -1015,7 +1132,6 @@ Keluarkan HANYA JSON valid (tanpa markdown fence) dengan struktur:
     data["dibuat_pada"] = datetime.now().strftime("%H:%M:%S")
     return data
 
-
 def respon_pasien_dan_cek_alur(skenario: dict, riwayat: list[dict]) -> dict:
     sys_inst = f"""
 Kamu berperan sebagai PASIEN dalam simulasi OSCE dokter umum. Lawan bicaramu (user) adalah DOKTER.
@@ -1056,10 +1172,8 @@ Keluarkan HANYA JSON valid:
     }
     return _parse_json_aman(raw, fallback)
 
-
 def _on_nav_change() -> None:
     st.session_state.menu_aktif = st.session_state.nav_radio
-
 
 def _render_notif_non_medis() -> None:
     info = st.session_state.non_medis_info
@@ -1073,7 +1187,44 @@ def _render_notif_non_medis() -> None:
     )
 
 
-# --- NAVIGASI & SIDEBAR ---
+# Topic-specific visual scenes. URLs point to free-to-use Unsplash photographs.
+# A stable hash gives every unclassified topic a repeatable background.
+TOPIC_BACKGROUNDS = [
+    ("Violet landscape", "https://images.unsplash.com/photo-1758614552413-e3e90193004b?auto=format&fit=crop&w=2200&q=82"),
+    ("Underwater blue", "https://images.unsplash.com/photo-1760429620073-5bc057239f54?auto=format&fit=crop&w=2200&q=82"),
+    ("Aurora mountain", "https://images.unsplash.com/photo-1723941839547-1e3e7d168173?auto=format&fit=crop&w=2200&q=82"),
+    ("Purple night forest", "https://images.unsplash.com/photo-1765974215826-de7ad3fc7847?auto=format&fit=crop&w=2200&q=82"),
+    ("Mountain dusk", "https://images.unsplash.com/photo-1770917278828-685960cd278b?auto=format&fit=crop&w=2200&q=82"),
+    ("Desert light", "https://images.unsplash.com/photo-1706275093574-f354fa47beb7?auto=format&fit=crop&w=2200&q=82"),
+    ("Night sky", "https://images.unsplash.com/photo-1647518262960-d8f3a34b3c4f?auto=format&fit=crop&w=2200&q=82"),
+    ("Dusk dunes", "https://images.unsplash.com/photo-1760443753819-84ba61d5a7e3?auto=format&fit=crop&w=2200&q=82"),
+]
+
+TOPIC_SCENE_RULES = [
+    (("jantung", "kardiovaskular", "cardio", "hipertensi", "nyeri dada", "aritmia"), 3),
+    (("saraf", "neurologi", "stroke", "kejang", "epilepsi", "meningitis", "brain"), 0),
+    (("paru", "asma", "pneumonia", "respirasi", "tb paru", "tuberkulosis", "bronkitis"), 2),
+    (("anak", "pediatri", "bayi", "neonatus", "neonatal", "tumbuh kembang"), 1),
+    (("diare", "pencernaan", "gastro", "lambung", "hepar", "hepatitis", "hati", "usus"), 1),
+    (("ginjal", "renal", "urin", "urologi", "nefro", "saluran kemih"), 4),
+    (("kulit", "dermatologi", "dermatitis", "tinea", "psoriasis", "urtikaria"), 3),
+    (("diabetes", "endokrin", "dka", "metabolik", "tiroid", "hipoglikemia"), 5),
+    (("kehamilan", "obstetri", "persalinan", "ginekologi", "kandungan"), 7),
+    (("bedah", "operasi", "trauma", "fraktur", "ortopedi", "luka"), 5),
+]
+
+
+def _background_for_topic(topic: str) -> tuple[str, str]:
+    """Return a deterministic scene for the current topic so every topic change updates all pages."""
+    normalized = " ".join((topic or "").casefold().split()) or "__dashboard__"
+    digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+    scene_index = int(digest[:8], 16) % len(TOPIC_BACKGROUNDS)
+    for keywords, preferred_index in TOPIC_SCENE_RULES:
+        if any(keyword in normalized for keyword in keywords):
+            scene_index = preferred_index
+            break
+    return TOPIC_BACKGROUNDS[scene_index]
+
 preset_aktif = st.session_state.color_preset if st.session_state.color_preset in COLOR_PRESETS else "Medical Teal"
 is_dark_aktif = st.session_state.ui_theme == "Dark"
 cfg_aktif = COLOR_PRESETS[preset_aktif]
@@ -1086,7 +1237,7 @@ brand_html = (
     '<div class="sb-brand-icon">🩺</div>'
     '<div>'
     '<div class="sb-brand-title">OSCE Simulator</div>'
-    '<div class="sb-brand-sub">Medical Learning Platform</div>'
+    '<div class="sb-brand-sub">Clinical Learning Workspace</div>'
     '</div>'
     '</div>'
     '<div class="sb-pills">'
@@ -1098,7 +1249,7 @@ brand_html = (
 )
 st.sidebar.markdown(brand_html, unsafe_allow_html=True)
 
-st.sidebar.markdown('<div class="sb-section-label">Navigasi</div>', unsafe_allow_html=True)
+st.sidebar.markdown('<div class="sb-section-label">Workspace</div>', unsafe_allow_html=True)
 daftar_menu = [
     "Dashboard",
     "Medical Library",
@@ -1136,7 +1287,7 @@ menu = st.sidebar.radio(
 st.session_state.menu_aktif = menu
 
 st.sidebar.divider()
-st.sidebar.markdown('<div class="sb-section-label">Tema / Kasus OSCE</div>', unsafe_allow_html=True)
+st.sidebar.markdown('<div class="sb-section-label">Topik pembelajaran</div>', unsafe_allow_html=True)
 
 tema_ketik = st.sidebar.text_input(
     "Ketik tema atau kasus",
@@ -1236,7 +1387,6 @@ with st.sidebar.expander("🔊 Audio & Ambience", expanded=False):
 
 data_blok = st.session_state.brief_data
 
-# --- HEADER HALAMAN ---
 header_titles = {
     "Dashboard": ("Dashboard OSCE", "Pilih atau ketik tema latihan terlebih dahulu sebelum masuk ke materi, tips, atau simulasi."),
     "Medical Library": ("Medical Library", "Penyimpanan referensi medis melalui Google Drive."),
@@ -1245,13 +1395,86 @@ header_titles = {
     "Simulasi Ujian (AI)": ("Simulasi Ujian OSCE", "Berlatih sebagai dokter, berinteraksi dengan pasien AI, lalu evaluasi performa klinismu."),
 }
 page_title, page_subtitle = header_titles[menu]
+scene_name, scene_url = _background_for_topic(blok_dipilih)
+scene_url_html = scene_url.replace("&", "&amp;")
 hero_html = (
-    '<div class="osce-hero">'
-    '<div class="osce-eyebrow">MEDICAL LEARNING • OSCE PRACTICE</div>'
+    f'<div class="osce-hero" style="--topic-bg:url({scene_url_html})">'
+    '<div class="osce-hero-content">'
+    f'<div class="osce-eyebrow">WORKSPACE  /  {scene_name.upper()}</div>'
     f'<h1>{page_title}</h1>'
     f'<p>{page_subtitle}</p>'
-    '</div>'
+    '</div></div>'
 )
+
+# The image changes when the active topic changes; the overlay keeps the title readable.
+st.markdown(f"""
+<style>
+.osce-hero {{
+  position:relative; isolation:isolate; overflow:hidden;
+  min-height:238px; display:flex; align-items:flex-end;
+  padding:30px 34px !important; margin:0 0 22px !important;
+  border:1px solid rgba(255,255,255,.10) !important;
+  border-radius:15px !important; box-shadow:0 16px 42px rgba(0,0,0,.18) !important;
+  background-image:
+    linear-gradient(90deg, rgba(9,8,22,.82) 0%, rgba(12,10,27,.57) 52%, rgba(12,10,27,.22) 100%),
+    var(--topic-bg) !important;
+  background-position:center, center 46% !important;
+  background-size:cover, cover !important;
+  background-repeat:no-repeat !important;
+}}
+.osce-hero:after {{
+  content:""; position:absolute; z-index:-1; pointer-events:none;
+  width:48%; height:100%; right:-8%; bottom:-38%;
+  background:radial-gradient(ellipse, rgba(113,48,221,.40), transparent 68%);
+  filter:blur(16px);
+}}
+.osce-hero-content {{ position:relative; z-index:2; max-width:760px; }}
+.osce-hero h1 {{ color:#FFFFFF !important; -webkit-text-fill-color:#FFFFFF !important; font-size:30px !important; font-weight:760 !important; margin:5px 0 7px !important; letter-spacing:-.04em; }}
+.osce-hero p {{ color:rgba(255,255,255,.86) !important; -webkit-text-fill-color:rgba(255,255,255,.86) !important; font-size:13px !important; margin:0 !important; max-width:76ch; }}
+.osce-hero .osce-eyebrow {{ color:#D3B9FF !important; -webkit-text-fill-color:#D3B9FF !important; font-size:9px !important; font-weight:800; letter-spacing:.16em; }}
+@media(max-width:700px) {{
+  .osce-hero {{ min-height:190px; padding:22px !important; background-position:center, 58% center !important; }}
+  .osce-hero h1 {{ font-size:24px !important; }}
+}}
+</style>
+""", unsafe_allow_html=True)
+
+# Apply the active topic artwork to the entire main workspace, not only the hero.
+# The sidebar remains an independent solid surface; content panels stay opaque for legibility.
+page_overlay = (
+    "linear-gradient(135deg, rgba(8,7,18,.80), rgba(12,11,25,.66)), "
+    if is_dark_aktif else
+    "linear-gradient(135deg, rgba(248,249,253,.72), rgba(239,242,250,.62)), "
+)
+page_bg_css = f"""
+<style>
+.stApp [data-testid=\"stAppViewContainer\"] {{
+  background-image:{page_overlay}url(\"{scene_url_html}\") !important;
+  background-position:50% 50% !important;
+  background-size:cover !important;
+  background-repeat:no-repeat !important;
+  background-attachment:fixed !important;
+  animation:topic-scene-drift 42s ease-in-out infinite alternate;
+  transition:background-image .45s ease,background-color .35s ease;
+}}
+.stApp [data-testid=\"stMain\"], .stApp [data-testid=\"stMainBlockContainer\"] {{
+  background:transparent !important;
+}}
+.stApp [data-testid=\"stSidebar\"] {{
+  background:var(--sb-bg) !important;
+}}
+/* Keep reading surfaces solid while allowing the scene to show between sections. */
+.osce-panel,.quick-card,.osce-case-card,.osce-tip-card,
+[data-testid=\"stMetric\"],[data-testid=\"stForm\"],
+[data-testid=\"stExpander\"],[data-testid=\"stChatMessage\"],
+[data-testid=\"stChatInput\"],[data-testid=\"stFileUploader\"] section {{
+  backdrop-filter:blur(8px);
+}}
+@keyframes topic-scene-drift {{ from {{ background-position:48% 46%; }} to {{ background-position:53% 54%; }} }}
+@media (prefers-reduced-motion:reduce) {{ .stApp [data-testid="stAppViewContainer"] {{ animation:none !important; }} }}
+</style>
+"""
+st.markdown(page_bg_css, unsafe_allow_html=True)
 st.markdown(hero_html, unsafe_allow_html=True)
 
 if menu == "Dashboard":
@@ -1260,6 +1483,24 @@ if menu == "Dashboard":
     m1.metric("Tema Aktif", blok_dipilih or "Belum dipilih")
     m2.metric("Status Skenario", "Siap" if st.session_state.skenario_aktif else "Kosong")
     m3.metric("Pesan Anamnesis", len(st.session_state.chat_history))
+
+    st.markdown("### Akses cepat")
+    quick_cols = st.columns(3)
+    quick_items = [
+        ("📚", "Kompetensi & Materi", "Pelajari kompetensi wajib dan materi klinis 17 bagian.", "Daftar Kompetensi & Materi", "Buka materi"),
+        ("💡", "Tips & Trik OSCE", "Lihat strategi station, poin krusial, dan manajemen waktu.", "Tips & Trik OSCE", "Lihat tips"),
+        ("🩺", "Simulasi Ujian AI", "Latihan anamnesis dengan pasien virtual dan evaluasi jawaban.", "Simulasi Ujian (AI)", "Mulai simulasi"),
+    ]
+    for col, (icon, title, copy, target, button_label) in zip(quick_cols, quick_items):
+        with col:
+            st.markdown(
+                f'<div class="quick-card"><div class="quick-card-icon">{icon}</div>'
+                f'<div class="quick-card-title">{title}</div><div class="quick-card-copy">{copy}</div></div>',
+                unsafe_allow_html=True,
+            )
+            if st.button(button_label, key=f"quick_{target}", use_container_width=True):
+                st.session_state.pending_menu = target
+                st.rerun()
 
     st.markdown('<div class="osce-panel"><div class="osce-kicker">Mulai dari tema</div>', unsafe_allow_html=True)
     with st.form("form_dashboard_tema"):
