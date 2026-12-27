@@ -115,7 +115,8 @@ class NeonMedicalRag:
         if not access_token:
             raise RuntimeError("Google Drive belum terhubung. Hubungkan OAuth terlebih dahulu.")
         resolved_id = drive_service.resolve_folder_id(access_token, folder_id, folder_name)
-        files = drive_service.list_medical_files(access_token, resolved_id)
+        inspection = drive_service.inspect_medical_folder(access_token, resolved_id, recursive=True)
+        files = inspection["files"]
         inserted = updated = unchanged = 0
         with _connect(self.database_url) as conn:
             for item in files:
@@ -172,7 +173,20 @@ class NeonMedicalRag:
                     else:
                         unchanged += 1
             conn.commit()
-        return {"total_seen": len(files), "inserted": inserted, "changed": updated, "unchanged": unchanged}
+        folder_info = drive_service.get_folder_info(access_token, resolved_id)
+        return {
+            "folder_id": resolved_id,
+            "folder_name": folder_info.get("name", folder_name or drive_service.default_folder_name),
+            "total_seen": len(files),
+            "inserted": inserted,
+            "changed": updated,
+            "unchanged": unchanged,
+            "unsupported_count": inspection["unsupported_count"],
+            "unsupported_names": [x.get("name", "File tanpa nama") for x in inspection["unsupported"][:15]],
+            "subfolder_count": inspection["subfolder_count"],
+            "folders_scanned": inspection["folders_scanned"],
+            "folder_errors": inspection["folder_errors"],
+        }
 
 
     def index_pending_drive_files(self, drive_service: Any, access_token: str, max_files: int = 3, max_file_mb: int = 20) -> dict[str, Any]:
@@ -209,10 +223,18 @@ class NeonMedicalRag:
                         (doc_id,),
                     )
                     conn.commit()
-                raw = drive_service.download_file_bytes(access_token, str(doc["drive_file_id"]))
+                raw = drive_service.download_file_bytes(
+                    access_token, str(doc["drive_file_id"]), str(doc["mime_type"] or "")
+                )
                 if len(raw) > max_bytes:
                     raise RuntimeError(f"Ukuran unduhan melebihi batas indexing ({max_file_mb} MB).")
-                pages, warnings, page_count = extract_document(file_name, str(doc["mime_type"] or ""), raw)
+                source_mime = str(doc["mime_type"] or "")
+                # Google Docs native diekspor menjadi PDF oleh Drive API.
+                parse_mime = "application/pdf" if source_mime == "application/vnd.google-apps.document" else source_mime
+                parse_name = file_name if file_name.lower().endswith((".pdf", ".docx", ".txt", ".md")) else (
+                    f"{file_name}.pdf" if parse_mime == "application/pdf" else file_name
+                )
+                pages, warnings, page_count = extract_document(parse_name, parse_mime, raw)
                 chunks = chunk_pages(pages)
                 if not chunks:
                     warning_text = "; ".join(warnings) or "Tidak ada teks yang dapat diekstrak; kemungkinan PDF scan atau dokumen kosong."
