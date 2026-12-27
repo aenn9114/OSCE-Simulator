@@ -15,23 +15,34 @@ from audio_ambience import render_lofi_and_keyboard_audio
 ENV_PATH = Path(__file__).resolve().parent / ".env"
 load_dotenv(dotenv_path=ENV_PATH, override=True)
 
-API_KEY = (os.getenv("GEMINI_API_KEY") or "").strip()
-raw_model = (os.getenv("GEMINI_MODEL") or "gemini-3.5-flash-lite").strip()
+
+def _get_secret(key: str, default: str = "") -> str:
+    val = (os.getenv(key) or "").strip()
+    if val:
+        return val
+    try:
+        return str(st.secrets.get(key, default) or "").strip()
+    except Exception:
+        return default
+
+
+API_KEY = _get_secret("GEMINI_API_KEY")
+raw_model = _get_secret("GEMINI_MODEL", "gemini-3.5-flash-lite")
 MODEL_NAME = raw_model.removeprefix("models/") or "gemini-3.5-flash-lite"
 if "2.5" in MODEL_NAME:
     MODEL_NAME = "gemini-3.5-flash-lite"
 
-# Model ditentukan dari .env, bukan dari tampilan sidebar.
+# Model ditentukan dari .env / Secrets, bukan dari tampilan sidebar.
 MODEL_ACTIVE = MODEL_NAME
 
-GROQ_API_KEY = (os.getenv("GROQ_API_KEY") or "").strip()
+GROQ_API_KEY = _get_secret("GROQ_API_KEY")
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
-GROQ_MODEL = (os.getenv("GROQ_MODEL") or "llama-3.3-70b-versatile").strip()
+GROQ_MODEL = _get_secret("GROQ_MODEL", "llama-3.3-70b-versatile")
 
 st.set_page_config(page_title="OSCE Simulator | Medical Learning", page_icon="🩺", layout="wide")
 
 if not API_KEY and not GROQ_API_KEY:
-    st.error("GEMINI_API_KEY atau GROQ_API_KEY belum ditemukan di file `.env` pada `D:\\OSCE Simulator`.")
+    st.error("GEMINI_API_KEY atau GROQ_API_KEY belum ditemukan di file `.env` atau Streamlit Secrets.")
     st.stop()
 
 client = genai.Client(api_key=API_KEY) if API_KEY else None
@@ -649,7 +660,7 @@ def panggil_llm(
 
     if gemini_error:
         raise gemini_error
-    raise RuntimeError("Tambahkan GEMINI_API_KEY atau GROQ_API_KEY pada file .env.")
+    raise RuntimeError("Tambahkan GEMINI_API_KEY atau GROQ_API_KEY pada file .env atau Streamlit Secrets.")
 
 
 def _parse_json_aman(teks: str, fallback: dict) -> dict:
@@ -945,10 +956,23 @@ st.sidebar.markdown(brand_html, unsafe_allow_html=True)
 
 st.sidebar.markdown('<div class="sb-section-label">Navigasi</div>', unsafe_allow_html=True)
 daftar_menu = ["Dashboard", "Daftar Kompetensi & Materi", "Tips & Trik OSCE", "Simulasi Ujian (AI)"]
+
+# Terapkan perpindahan menu pending SEBELUM widget nav_radio dibuat (fix StreamlitWidgetAlreadyInstantiatedError)
+if "pending_menu" in st.session_state:
+    target_menu = st.session_state.pop("pending_menu")
+    if target_menu in daftar_menu:
+        st.session_state.menu_aktif = target_menu
+        st.session_state.nav_radio = target_menu
+
+if st.session_state.menu_aktif not in daftar_menu:
+    st.session_state.menu_aktif = "Dashboard"
+
+if "nav_radio" not in st.session_state or st.session_state.nav_radio not in daftar_menu:
+    st.session_state.nav_radio = st.session_state.menu_aktif
+
 menu = st.sidebar.radio(
     "NAVIGASI",
     daftar_menu,
-    index=daftar_menu.index(st.session_state.menu_aktif) if st.session_state.menu_aktif in daftar_menu else 0,
     key="nav_radio",
     label_visibility="collapsed",
     on_change=_on_nav_change,
@@ -1107,8 +1131,7 @@ if menu == "Dashboard":
         st.session_state.evaluasi_terakhir = ""
         if t_baru:
             _sinkronkan_tema(t_baru)
-            st.session_state.menu_aktif = "Simulasi Ujian (AI)"
-            st.session_state.nav_radio = "Simulasi Ujian (AI)"
+            st.session_state.pending_menu = "Simulasi Ujian (AI)"
             st.rerun()
         else:
             st.warning("Ketik tema atau kasus terlebih dahulu.")
@@ -1162,8 +1185,7 @@ elif menu == "Simulasi Ujian (AI)":
     if not blok_dipilih or not data_blok:
         st.info("Belum ada tema yang dipilih. Kembali ke **Dashboard** atau ketik tema di sidebar lalu klik **Generate skenario baru**.")
         if st.button("Buka Dashboard", type="primary"):
-            st.session_state.menu_aktif = "Dashboard"
-            st.session_state.nav_radio = "Dashboard"
+            st.session_state.pending_menu = "Dashboard"
             st.rerun()
         st.stop()
 
