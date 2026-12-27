@@ -781,33 +781,112 @@ def cek_relevansi_medis(tema: str) -> dict:
 def buat_brief_tema(tema: str) -> dict:
     tema_bersih = (tema or "").strip()
     fallback = {
-        "kompetensi": f"SKDI 4A/3B - Anamnesis terarah, pemeriksaan fisik dasar, diagnosis kerja & banding, tatalaksana awal, dan edukasi pada {tema_bersih}.",
-        "materi": (
-            f"Pembahasan singkat {tema_bersih}: keluhan utama, onset & perjalanan penyakit, faktor risiko/komorbid, "
-            "pemeriksaan fisik utama, diagnosis banding, terapi lini pertama layanan primer, dan red flags."
-        ),
+        "kompetensi": {
+            "level_skdi": "SKDI 4A / 3B - Dokter Umum (sesuaikan dengan kasus spesifik)",
+            "tindakan_wajib": [
+                f"Anamnesis terarah (keluhan utama, RPS, RPD/RPK, obat, alergi, dan red flags) pada {tema_bersih}.",
+                "Pemeriksaan fisik yang relevan dan aman (termasuk informed consent dan cuci tangan).",
+                "Menegakkan diagnosis kerja serta minimal 2 diagnosis banding yang rasional.",
+                "Menyusun rencana pemeriksaan penunjang yang tepat guna (bila diperlukan).",
+                "Memberikan tatalaksana awal/definitif sesuai kompetensi dokter umum (farmakologi & non-farmakologi).",
+                "Komunikasi, edukasi pasien, serta instruksi tindak lanjut/rujukan sampai tuntas.",
+            ],
+            "pasca_tindakan": [
+                "Evaluasi ulang kondisi dan tanda vital pasien setelah intervensi awal.",
+                "Edukasi tanda bahaya (red flags) yang mengharuskan pasien segera kembali/ke IGD.",
+                "Pastikan pasien memahami aturan minum obat, efek samping, dan jadwal kontrol.",
+                "Dokumentasikan hasil pemeriksaan, diagnosis, tindakan, dan rencana rujukan secara lengkap.",
+            ],
+        },
+        "materi": {
+            "definisi": f"Gambaran singkat mengenai {tema_bersih} sebagai salah satu kasus klinis pada layanan primer.",
+            "etiologi_faktor_risiko": "Penyebab tersering dan faktor risiko utama yang memicu atau memperberat kondisi ini.",
+            "patofisiologi": "Mekanisme dasar terjadinya keluhan utama dan tanda klinis yang ditemukan pada pasien.",
+            "manifestasi_klinis": "Gejala khas yang sering dikeluhkan beserta temuan penting pada pemeriksaan fisik.",
+            "diagnosis_dan_banding": "Kriteria penegakan diagnosis kerja serta 2-3 diagnosis banding terdekat yang harus disingkirkan.",
+            "pemeriksaan_penunjang": "Pemeriksaan penunjang lini pertama yang relevan untuk mengonfirmasi diagnosis.",
+            "tatalaksana": "Penatalaksanaan non-farmakologi dan farmakologi lini pertama sesuai kompetensi dokter umum, termasuk kriteria rujukan.",
+            "red_flags": "Tanda bahaya klinis yang menandakan kegawatdaruratan atau indikasi rujukan segera.",
+        },
         "tips": [
-            f"Mulai anamnesis {tema_bersih} dengan pertanyaan terbuka lalu kerucutkan ke durasi, pemicu, dan gejala penyerta.",
-            "Pastikan tanda bahaya (red flags) serta riwayat obat/alergi ditanyakan sebelum menyusun terapi.",
-            "Sampaikan edukasi, rencana kontrol, dan indikasi rujukan dengan bahasa awam yang runtut.",
+            {
+                "judul": "Highlight Poin Wajib",
+                "isi": f"Fokuskan anamnesis {tema_bersih} pada onset, progresivitas, pemicu, dan red flags sebelum melompat ke terapi.",
+            },
+            {
+                "judul": "Strategi Manajemen Waktu",
+                "isi": "Alokasikan waktu seimbang: ±40% anamnesis, ±20% pemfis terarah, ±20% diagnosis & tatalaksana, ±20% edukasi & penutup.",
+            },
+            {
+                "judul": "Trik Komunikasi & Nilai Tambah",
+                "isi": "Selalu minta izin sebelum pemeriksaan fisik, rangkum keluhan pasien dengan bahasa awam, dan pastikan tidak ada riwayat alergi obat sebelum meresepkan.",
+            },
         ],
     }
+
+    prompt = f"""
+Kamu adalah pembimbing dan penguji OSCE dokter umum. Susun ringkasan belajar lengkap untuk tema/kasus OSCE: '{tema_bersih}'.
+
+Keluarkan HANYA JSON valid (tanpa markdown fence) dengan struktur persis berikut:
+{{
+  "kompetensi": {{
+    "level_skdi": "mis. SKDI 4A / 3B - Dokter Umum",
+    "tindakan_wajib": [
+      "Tindakan konkret 1 yang harus dilakukan dari awal sampai tuntas",
+      "Tindakan konkret 2",
+      "Tindakan konkret 3",
+      "Tindakan konkret 4",
+      "Tindakan konkret 5"
+    ],
+    "pasca_tindakan": [
+      "Langkah pasca tindakan/tindak lanjut 1 sampai tuntas",
+      "Langkah pasca tindakan 2",
+      "Langkah pasca tindakan 3"
+    ]
+  }},
+  "materi": {{
+    "definisi": "Definisi klinis yang jelas dan akurat",
+    "etiologi_faktor_risiko": "Etiologi tersering dan faktor risiko utama",
+    "patofisiologi": "Patofisiologi ringkas yang mudah dipahami",
+    "manifestasi_klinis": "Gejala utama dan temuan pemeriksaan fisik kunci",
+    "diagnosis_dan_banding": "Cara menegakkan diagnosis kerja + diagnosis banding utama",
+    "pemeriksaan_penunjang": "Pemeriksaan penunjang relevan & hasil yang diharapkan",
+    "tatalaksana": "Tatalaksana farmakologi (nama obat/kelas, dosis umum bila relevan) dan non-farmakologi + indikasi rujukan",
+    "red_flags": "Tanda bahaya yang wajib dikenali dan dirujuk segera"
+  }},
+  "tips": [
+    {{
+      "judul": "Highlight Poin Krusial",
+      "isi": "Apa yang paling sering dinilai / jebakan umum pada kasus ini"
+    }},
+    {{
+      "judul": "Strategi Anamnesis & Pemfis",
+      "isi": "Urutan pertanyaan/pemeriksaan agar tidak ada yang terlewat dan hemat waktu"
+    }},
+    {{
+      "judul": "Strategi Tatalaksana & Edukasi",
+      "isi": "Cara merangkum terapi dan edukasi ke pasien dengan meyakinkan"
+    }},
+    {{
+      "judul": "Checklist Penutup Station",
+      "isi": "Kalimat/tindakan penutup untuk mengamankan poin akhir (evaluasi ulang, kontrol, red flags)"
+    }}
+  ]
+}}
+""".strip()
+
     try:
         raw = panggil_llm(
-            system_instruction="Kamu pembimbing OSCE dokter umum. Keluarkan JSON valid tanpa markdown.",
-            messages=[
-                {
-                    "role": "user",
-                    "content": (
-                        f"Tema/kasus OSCE: '{tema_bersih}'. Keluarkan JSON: "
-                        '{"kompetensi":"string singkat","materi":"string singkat","tips":["tip1","tip2","tip3"]}'
-                    ),
-                }
-            ],
-            temperature=0.4,
+            system_instruction="Kamu pembimbing OSCE dokter umum yang detail, akurat, dan terstruktur. Keluarkan JSON valid tanpa markdown.",
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.35,
             json_mode=True,
         )
         data = _parse_json_aman(raw, fallback)
+        if not isinstance(data.get("kompetensi"), dict):
+            data["kompetensi"] = fallback["kompetensi"]
+        if not isinstance(data.get("materi"), dict):
+            data["materi"] = fallback["materi"]
         if not isinstance(data.get("tips"), list) or not data["tips"]:
             data["tips"] = fallback["tips"]
         return data
@@ -1120,8 +1199,8 @@ data_blok = st.session_state.brief_data
 # --- HEADER HALAMAN ---
 header_titles = {
     "Dashboard": ("Dashboard OSCE", "Pilih atau ketik tema latihan terlebih dahulu sebelum masuk ke materi, tips, atau simulasi."),
-    "Daftar Kompetensi & Materi": ("Kompetensi & Materi OSCE", "Pembahasan singkat kompetensi yang harus dicapai dan materi klinis sesuai tema."),
-    "Tips & Trik OSCE": ("Tips & Strategi OSCE", "Panduan praktis yang mengikuti tema/materi OSCE yang sedang Anda pelajari."),
+    "Daftar Kompetensi & Materi": ("Kompetensi & Materi OSCE", "Tindakan wajib sampai tuntas serta materi klinis dari definisi hingga tatalaksana."),
+    "Tips & Trik OSCE": ("Tips & Strategi OSCE", "Highlight poin krusial, strategi manajemen waktu, dan checklist station."),
     "Simulasi Ujian (AI)": ("Simulasi Ujian OSCE", "Berlatih sebagai dokter, berinteraksi dengan pasien AI, lalu evaluasi performa klinismu."),
 }
 page_title, page_subtitle = header_titles[menu]
@@ -1183,8 +1262,20 @@ if menu == "Dashboard":
     if data_blok:
         st.markdown('<div class="osce-panel"><div class="osce-kicker">Ringkasan tema terpilih</div>', unsafe_allow_html=True)
         st.markdown(f"**{blok_dipilih}**")
-        st.markdown(f"**Kompetensi:** {data_blok['kompetensi']}")
-        st.markdown(data_blok["materi"])
+        komp = data_blok.get("kompetensi", {})
+        if isinstance(komp, dict):
+            st.markdown(f"**Kompetensi:** {komp.get('level_skdi', '-')}")
+            st.caption(
+                f"Tindakan wajib: {len(komp.get('tindakan_wajib', []))} poin · "
+                f"Pasca tindakan: {len(komp.get('pasca_tindakan', []))} poin"
+            )
+        else:
+            st.markdown(f"**Kompetensi:** {komp}")
+        mat = data_blok.get("materi", {})
+        if isinstance(mat, dict):
+            st.markdown(mat.get("definisi", ""))
+        else:
+            st.markdown(str(mat))
         st.markdown("</div>", unsafe_allow_html=True)
 
 elif menu == "Daftar Kompetensi & Materi":
@@ -1192,16 +1283,46 @@ elif menu == "Daftar Kompetensi & Materi":
     if not blok_dipilih or not data_blok:
         st.info("Belum ada tema yang dipilih. Silakan ketik tema di **Dashboard** atau sidebar.")
     else:
+        komp = data_blok.get("kompetensi", {})
+        mat = data_blok.get("materi", {})
+
         st.markdown(f"### {blok_dipilih}")
+        level_badge = komp.get("level_skdi", "Kompetensi Dokter Umum") if isinstance(komp, dict) else "Kompetensi Dokter Umum"
         st.markdown(
-            '<span class="osce-chip">Kompetensi Dokter Umum</span><span class="osce-chip">Materi Singkat</span>',
+            f'<span class="osce-chip">{level_badge}</span><span class="osce-chip">Definisi → Tatalaksana</span>',
             unsafe_allow_html=True,
         )
-        st.markdown('<div class="osce-panel"><div class="osce-kicker">Kompetensi yang harus dicapai</div>', unsafe_allow_html=True)
-        st.markdown(f"**{data_blok['kompetensi']}**")
+
+        st.markdown('<div class="osce-panel"><div class="osce-kicker">Kompetensi & Tindakan Wajib Sampai Tuntas</div>', unsafe_allow_html=True)
+        if isinstance(komp, dict):
+            st.markdown("**1. Tindakan Utama yang Harus Dilaksanakan**")
+            for idx, item in enumerate(komp.get("tindakan_wajib", []), 1):
+                st.markdown(f"- **{idx}.** {item}")
+            st.markdown("**2. Pasca Tindakan & Tindak Lanjut Sampai Tuntas**")
+            for item in komp.get("pasca_tindakan", []):
+                st.markdown(f"- ✅ {item}")
+        else:
+            st.markdown(str(komp))
         st.markdown("</div>", unsafe_allow_html=True)
-        st.markdown('<div class="osce-panel"><div class="osce-kicker">Pembahasan materi singkat</div>', unsafe_allow_html=True)
-        st.markdown(data_blok["materi"] or "Belum ada materi untuk tema ini.")
+
+        st.markdown('<div class="osce-panel"><div class="osce-kicker">Materi Klinis (Definisi sampai Tatalaksana)</div>', unsafe_allow_html=True)
+        if isinstance(mat, dict):
+            sections = [
+                ("Definisi", "definisi"),
+                ("Etiologi & Faktor Risiko", "etiologi_faktor_risiko"),
+                ("Patofisiologi Singkat", "patofisiologi"),
+                ("Manifestasi Klinis", "manifestasi_klinis"),
+                ("Diagnosis & Diagnosis Banding", "diagnosis_dan_banding"),
+                ("Pemeriksaan Penunjang", "pemeriksaan_penunjang"),
+                ("Tatalaksana (Farmakologi & Non-Farmakologi)", "tatalaksana"),
+                ("Red Flags & Indikasi Rujukan", "red_flags"),
+            ]
+            for label, key in sections:
+                isi = mat.get(key, "")
+                if isi:
+                    st.markdown(f"**{label}**\n\n{isi}")
+        else:
+            st.markdown(str(mat) or "Belum ada materi untuk tema ini.")
         st.markdown("</div>", unsafe_allow_html=True)
 
 elif menu == "Tips & Trik OSCE":
@@ -1213,10 +1334,16 @@ elif menu == "Tips & Trik OSCE":
         tips = data_blok.get("tips", [])
         if tips:
             for i, tip in enumerate(tips, 1):
+                if isinstance(tip, dict):
+                    judul = tip.get("judul", f"Strategi {i}")
+                    isi = tip.get("isi", "")
+                    konten_html = f"<strong>{judul}</strong><br>{isi}"
+                else:
+                    konten_html = str(tip)
                 tip_html = (
                     '<div class="osce-tip-card">'
                     f'<div class="osce-tip-num">{i:02d}</div>'
-                    f'<div>{tip}</div>'
+                    f'<div>{konten_html}</div>'
                     '</div>'
                 )
                 st.markdown(tip_html, unsafe_allow_html=True)
@@ -1232,10 +1359,15 @@ elif menu == "Simulasi Ujian (AI)":
             st.rerun()
         st.stop()
 
+    komp_info = data_blok.get("kompetensi", {})
+    komp_text = komp_info.get("level_skdi", "Dokter Umum") if isinstance(komp_info, dict) else str(komp_info)
+    materi_info = data_blok.get("materi", "")
+    materi_text = json.dumps(materi_info, ensure_ascii=False) if isinstance(materi_info, dict) else str(materi_info)
+
     col_intro, col_status = st.columns([3, 1])
     with col_intro:
         st.markdown(f"**Tema aktif:** {blok_dipilih}")
-        st.caption(f"**Kompetensi target:** {data_blok['kompetensi']}")
+        st.caption(f"**Kompetensi target:** {komp_text}")
         st.caption("Anda berperan sebagai dokter. AI berperan sebagai pasien dan penguji.")
     with col_status:
         st.metric("Pesan anamnesis", len(st.session_state.chat_history))
@@ -1247,7 +1379,7 @@ elif menu == "Simulasi Ujian (AI)":
                 with st.spinner("Menyusun skenario pasien..."):
                     nonce = random.randint(1000, 999999)
                     st.session_state.skenario_aktif = generate_skenario_random(
-                        data_blok["materi"], blok_dipilih, nonce
+                        materi_text, blok_dipilih, nonce
                     )
                     st.session_state.chat_history = []
                     st.session_state.reminder_logs = []
