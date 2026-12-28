@@ -1447,10 +1447,11 @@ st.markdown(f"""
   border:1px solid rgba(255,255,255,.10) !important;
   border-radius:15px !important; box-shadow:0 16px 42px rgba(0,0,0,.18) !important;
   background-image:
-    linear-gradient(90deg, rgba(9,8,22,.82) 0%, rgba(12,10,27,.57) 52%, rgba(12,10,27,.22) 100%),
+    linear-gradient(90deg, rgba(7,7,18,.93) 0%, rgba(9,8,23,.80) 56%, rgba(10,9,25,.54) 100%),
+    linear-gradient(0deg, rgba(8,7,18,.30), transparent 68%),
     var(--topic-bg) !important;
-  background-position:center, center 46% !important;
-  background-size:cover, cover !important;
+  background-position:center, center, center 46% !important;
+  background-size:cover, cover, cover !important;
   background-repeat:no-repeat !important;
 }}
 .osce-hero:after {{
@@ -1460,11 +1461,12 @@ st.markdown(f"""
   filter:blur(16px);
 }}
 .osce-hero-content {{ position:relative; z-index:2; max-width:760px; }}
-.osce-hero h1 {{ color:#FFFFFF !important; -webkit-text-fill-color:#FFFFFF !important; font-size:30px !important; font-weight:760 !important; margin:5px 0 7px !important; letter-spacing:-.04em; }}
-.osce-hero p {{ color:rgba(255,255,255,.86) !important; -webkit-text-fill-color:rgba(255,255,255,.86) !important; font-size:13px !important; margin:0 !important; max-width:76ch; }}
-.osce-hero .osce-eyebrow {{ color:#D3B9FF !important; -webkit-text-fill-color:#D3B9FF !important; font-size:9px !important; font-weight:800; letter-spacing:.16em; }}
+/* Higher-specificity overrides are intentional: the base theme CSS also styles hero headings. */
+.stApp .osce-hero .osce-hero-content h1 {{ color:#FFFFFF !important; -webkit-text-fill-color:#FFFFFF !important; text-shadow:0 2px 18px rgba(0,0,0,.42) !important; font-size:30px !important; font-weight:780 !important; margin:5px 0 7px !important; letter-spacing:-.04em; }}
+.stApp .osce-hero .osce-hero-content p {{ color:rgba(255,255,255,.93) !important; -webkit-text-fill-color:rgba(255,255,255,.93) !important; text-shadow:0 1px 8px rgba(0,0,0,.35); font-size:13px !important; margin:0 !important; max-width:76ch; }}
+.stApp .osce-hero .osce-hero-content .osce-eyebrow {{ color:#E2CEFF !important; -webkit-text-fill-color:#E2CEFF !important; text-shadow:0 1px 8px rgba(0,0,0,.45); font-size:9px !important; font-weight:800; letter-spacing:.16em; }}
 @media(max-width:700px) {{
-  .osce-hero {{ min-height:190px; padding:22px !important; background-position:center, 58% center !important; }}
+  .osce-hero {{ min-height:190px; padding:22px !important; background-position:center, center, 58% center !important; }}
   .osce-hero h1 {{ font-size:24px !important; }}
 }}
 </style>
@@ -1473,13 +1475,14 @@ st.markdown(f"""
 # Apply the active topic artwork to the entire main workspace, not only the hero.
 # The sidebar remains an independent solid surface; content panels stay opaque for legibility.
 page_overlay = (
-    "linear-gradient(135deg, rgba(8,7,18,.80), rgba(12,11,25,.66)), "
+    # Keep the artwork recognizable but subdued behind reading surfaces.
+    "linear-gradient(135deg, rgba(8,7,18,.88), rgba(12,11,25,.80)), "
     if is_dark_aktif else
-    "linear-gradient(135deg, rgba(246,247,251,.66), rgba(239,242,250,.54)), "
+    "linear-gradient(135deg, rgba(246,247,251,.86), rgba(239,242,250,.80)), "
 )
 page_bg_css = f"""
 <style>
-.stApp [data-testid=\"stAppViewContainer\"] {{
+[data-testid=\"stAppViewContainer\"], .stApp {{
   background-color:var(--page) !important;
   background-image:radial-gradient(ellipse at 12% 10%, var(--accent-soft), transparent 43%), {page_overlay}url(\"{scene_url_css}\") !important;
   background-position:50% 50% !important;
@@ -1502,8 +1505,18 @@ page_bg_css = f"""
 [data-testid=\"stChatInput\"],[data-testid=\"stFileUploader\"] section {{
   backdrop-filter:blur(8px);
 }}
+/* Keep text and working surfaces readable over the full-page artwork. */
+.osce-panel,.quick-card,.osce-case-card,.osce-tip-card,
+[data-testid=\"stMetric\"],[data-testid=\"stForm\"],
+[data-testid=\"stExpander\"],[data-testid=\"stChatMessage\"],
+[data-testid=\"stChatInput\"],[data-testid=\"stFileUploader\"] section {{
+  background-color:var(--surface) !important;
+  background-image:none !important;
+  color:var(--text) !important;
+}}
+[data-testid=\"stAppViewContainer\"] {{ background-color:var(--page) !important; }}
 @keyframes topic-scene-drift {{ from {{ background-position:48% 46%; }} to {{ background-position:53% 54%; }} }}
-@media (prefers-reduced-motion:reduce) {{ .stApp [data-testid="stAppViewContainer"] {{ animation:none !important; }} }}
+@media (prefers-reduced-motion:reduce) {{ [data-testid="stAppViewContainer"], .stApp {{ animation:none !important; }} }}
 </style>
 """
 st.markdown(page_bg_css, unsafe_allow_html=True)
